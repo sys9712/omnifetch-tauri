@@ -56,7 +56,7 @@ for (const rel of ['app/build.gradle.kts', 'app/build.gradle']) {
   console.log(`Patched Android build config in ${rel}`);
 }
 
-// 3. Patch localized Chinese app name ("萬象流影")
+// 3. Patch localized Chinese app name ("萬象流影") while preserving any generated keys in default values/strings.xml
 for (const [dirName, appName] of [
   ['values', 'OmniFetch'],
   ['values-zh', '萬象流影'],
@@ -65,13 +65,29 @@ for (const [dirName, appName] of [
   const resDir = path.join(androidRoot, 'app/src/main/res', dirName);
   fs.mkdirSync(resDir, { recursive: true });
   const stringsPath = path.join(resDir, 'strings.xml');
-  const xml = `<?xml version="1.0" encoding="utf-8"?>
+  if (dirName === 'values' && fs.existsSync(stringsPath)) {
+    let existing = fs.readFileSync(stringsPath, 'utf8');
+    for (const key of ['app_name', 'main_activity_title']) {
+      const re = new RegExp(`<string name="${key}">[^<]*</string>`);
+      if (re.test(existing)) {
+        existing = existing.replace(re, `<string name="${key}">${appName}</string>`);
+      } else {
+        existing = existing.replace(
+          '</resources>',
+          `    <string name="${key}">${appName}</string>\n</resources>`
+        );
+      }
+    }
+    fs.writeFileSync(stringsPath, existing, 'utf8');
+  } else {
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">${appName}</string>
     <string name="main_activity_title">${appName}</string>
 </resources>
 `;
-  fs.writeFileSync(stringsPath, xml, 'utf8');
+    fs.writeFileSync(stringsPath, xml, 'utf8');
+  }
 }
 
 // 4. Patch AndroidManifest.xml with ACTION_SEND Share Intent & notifications permission
