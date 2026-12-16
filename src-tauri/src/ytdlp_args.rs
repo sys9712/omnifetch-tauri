@@ -9,6 +9,7 @@ use crate::models::{
 pub const PROGRESS_PREFIX: &str = "OMNI_PROG|";
 pub const FINAL_PATH_PREFIX: &str = "OMNI_FILE|";
 
+#[cfg(any(desktop, test))]
 #[derive(Debug, Clone)]
 pub enum ParsedOutputEvent {
     Progress {
@@ -248,6 +249,7 @@ pub fn build_download_args(
     args
 }
 
+#[cfg(any(desktop, test))]
 pub fn parse_output_line(line: &str) -> Option<ParsedOutputEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -316,6 +318,7 @@ pub fn parse_output_line(line: &str) -> Option<ParsedOutputEvent> {
     })
 }
 
+#[cfg(any(desktop, test))]
 fn clean_metric(raw: &str) -> Option<String> {
     let v = raw.trim();
     if v.is_empty() || v == "NA" || v == "Unknown" {

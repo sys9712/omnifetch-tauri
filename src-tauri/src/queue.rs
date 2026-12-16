@@ -148,7 +148,10 @@ impl DownloadQueueManager {
                 let _ = self.db.upsert_task(t);
             }
         } else {
-            pid_to_kill = None;
+            #[cfg(desktop)]
+            {
+                pid_to_kill = None;
+            }
         }
 
         self.terminate_backend_process(app, task_id, pid_to_kill);
@@ -156,6 +159,7 @@ impl DownloadQueueManager {
         self.schedule_next(app);
     }
 
+    #[cfg(desktop)]
     pub fn pause_all<R: Runtime>(&self, app: &AppHandle<R>) {
         let active_ids: Vec<String> = self
             .state
@@ -218,7 +222,10 @@ impl DownloadQueueManager {
                 let _ = self.db.upsert_task(t);
             }
         } else {
-            pid_to_kill = None;
+            #[cfg(desktop)]
+            {
+                pid_to_kill = None;
+            }
         }
 
         self.terminate_backend_process(app, task_id, pid_to_kill);
@@ -654,6 +661,7 @@ impl DownloadQueueManager {
         self.schedule_next(app);
     }
 
+    #[cfg(desktop)]
     fn is_paused_or_canceled(&self, task_id: &str) -> bool {
         self.state
             .lock()

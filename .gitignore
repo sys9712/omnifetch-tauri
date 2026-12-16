@@ -8,6 +8,8 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/Cargo.lock
+src-tauri/plugins/*/android/build/
+src-tauri/plugins/*/android/.tauri/
 
 # Editor & OS
 .DS_Store

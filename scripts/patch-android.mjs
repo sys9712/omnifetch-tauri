@@ -34,7 +34,7 @@ for (const rel of ['app/build.gradle.kts', 'app/build.gradle']) {
   let content = fs.readFileSync(full, 'utf8');
   const isKts = rel.endsWith('.kts');
 
-  if (!content.includes('arm64-v8a')) {
+  if (!content.includes('abiFilters')) {
     const ndkSnippet = isKts
       ? `\n        ndk {\n            abiFilters += listOf("arm64-v8a")\n        }\n`
       : `\n        ndk {\n            abiFilters "arm64-v8a"\n        }\n`;
@@ -95,10 +95,12 @@ const manifestPath = path.join(androidRoot, 'app/src/main/AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   if (!manifest.includes('android.permission.POST_NOTIFICATIONS')) {
+    const internetTag = manifest.includes('android.permission.INTERNET')
+      ? ''
+      : '    <uses-permission android:name="android.permission.INTERNET" />\n';
     manifest = manifest.replace(
       '<application',
-      `    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+      `${internetTag}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />

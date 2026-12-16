@@ -85,10 +85,7 @@ impl<R: Runtime> OmnifetchAndroid<R> {
         struct SharedUrlResp {
             url: Option<String>,
         }
-        let resp: SharedUrlResp = self
-            .0
-            .run_mobile_plugin("consumeSharedUrl", ())
-            .map_err(Into::into)?;
+        let resp: SharedUrlResp = self.0.run_mobile_plugin("consumeSharedUrl", ())?;
         Ok(resp.url)
     }
 }

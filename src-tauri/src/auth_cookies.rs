@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+#[cfg(any(desktop, test))]
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
