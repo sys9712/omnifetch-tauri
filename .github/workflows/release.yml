@@ -1,0 +1,168 @@
+name: Release Cross-Platform Builds (Tauri v2)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Typecheck, Test & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings && cargo test
+
+  build-linux:
+    name: Build Linux .deb
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm tauri build --bundles deb
+      - run: |
+          DEB_FILE=$(find src-tauri/target/release/bundle/deb -name "*.deb" | head -n 1)
+          cp "$DEB_FILE" omnifetch-linux-amd64.deb
+          ls -lh omnifetch-linux-amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: omnifetch-linux-amd64.deb
+
+  build-windows:
+    name: Build Windows NSIS Installer
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm tauri build --bundles nsis
+      - shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName -Destination "omnifetch-windows-x64-setup.exe"
+          Get-Item "omnifetch-windows-x64-setup.exe" | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: omnifetch-windows-x64-setup.exe
+
+  build-macos:
+    name: Build macOS .dmg
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm tauri build --bundles app
+      - name: Localize display name to 萬象流影, ad-hoc sign & create .dmg
+        run: |
+          APP_PATH=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
+          mkdir -p "$APP_PATH/Contents/Resources/zh-Hant.lproj" "$APP_PATH/Contents/Resources/en.lproj"
+          printf 'CFBundleDisplayName = "萬象流影";\nCFBundleName = "萬象流影";\n' > "$APP_PATH/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
+          printf 'CFBundleDisplayName = "OmniFetch";\nCFBundleName = "OmniFetch";\n' > "$APP_PATH/Contents/Resources/en.lproj/InfoPlist.strings"
+          /usr/libexec/PlistBuddy -c "Add :LSHasLocalizedDisplayName bool true" "$APP_PATH/Contents/Info.plist" || /usr/libexec/PlistBuddy -c "Set :LSHasLocalizedDisplayName true" "$APP_PATH/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP_PATH"
+          hdiutil create -volname "萬象流影" -srcfolder "$APP_PATH" -ov -format UDZO omnifetch-macos.dmg
+          ls -lh omnifetch-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: omnifetch-macos.dmg
+
+  build-android:
+    name: Build Android arm64-v8a Slim APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK & build tools
+        run: sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: pnpm install --frozen-lockfile || pnpm install
+      - name: Initialize & patch Tauri Android project
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          pnpm tauri android init --ci
+          node scripts/patch-android.mjs
+      - name: Build arm64-v8a Release APK
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          pnpm tauri android build --apk --target aarch64 --ci
+          APK_FILE=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found APK: $APK_FILE"
+          if echo "$APK_FILE" | grep -qi "unsigned"; then
+            BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+            keytool -genkey -v -keystore /tmp/release.keystore -alias omnifetch -keyalg RSA -keysize 2048 -validity 10000 -storepass omnifetch -keypass omnifetch -dname "CN=OmniFetch,O=OpenSource,C=TW"
+            "$BUILD_TOOLS/zipalign" -p 4 "$APK_FILE" /tmp/aligned.apk
+            "$BUILD_TOOLS/apksigner" sign --ks /tmp/release.keystore --ks-key-alias omnifetch --ks-pass pass:omnifetch --key-pass pass:omnifetch --out omnifetch-android-arm64-v8a.apk /tmp/aligned.apk
+          else
+            cp "$APK_FILE" omnifetch-android-arm64-v8a.apk
+          fi
+          ls -lh omnifetch-android-arm64-v8a.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-apk
+          path: omnifetch-android-arm64-v8a.apk

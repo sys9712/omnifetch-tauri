@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-show-status-notification"
+description = "Enables the show_status_notification command without any pre-configured scope."
+commands.allow = ["show_status_notification"]
+
+[[permission]]
+identifier = "deny-show-status-notification"
+description = "Denies the show_status_notification command without any pre-configured scope."
+commands.deny = ["show_status_notification"]

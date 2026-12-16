@@ -1,0 +1,13 @@
+[Desktop Entry]
+Categories=AudioVideo;Network;Utility;
+Comment=Open-source cross-platform video and audio downloader
+Comment[zh_TW]=免費開源跨平台影音與純音訊下載工具
+Exec=omnifetch %u
+Icon=omnifetch
+Name=OmniFetch
+Name[zh_TW]=萬象流影
+Name[zh_CN]=萬象流影
+StartupNotify=true
+StartupWMClass=com.omnifetch.omnifetch
+Terminal=false
+Type=Application

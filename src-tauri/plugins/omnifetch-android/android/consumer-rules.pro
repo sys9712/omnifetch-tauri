@@ -1,0 +1,3 @@
+-keep class com.omnifetch.android.** { *; }
+-keep class com.yausername.** { *; }
+-dontwarn com.yausername.**

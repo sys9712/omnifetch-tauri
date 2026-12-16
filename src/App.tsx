@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, History, ListVideo, Settings } from 'lucide-react';
+import appIconUrl from '../assets/app_icon.png';
+import { tauriApi } from './api/tauri';
+import { ClipboardSnifferBar } from './components/ClipboardSnifferBar';
+import { EngineGate } from './components/EngineGate';
+import { AmbientBackdrop } from './components/OmniCard';
+import { getDictionary, I18nProvider } from './i18n';
+import { DiscoverPage } from './pages/DiscoverPage';
+import { HistoryPage } from './pages/HistoryPage';
+import { QueuePage } from './pages/QueuePage';
+import { SettingsPage } from './pages/SettingsPage';
+import { GUI_STYLE_TOKENS, resolveIsDark } from './theme/guiStyles';
+import type { AppSettings, DownloadTask } from './types';
+import { extractUniqueHttpUrls, looksLikeMediaUrl } from './utils/formatters';
+
+type TabId = 'discover' | 'queue' | 'history' | 'settings';
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  const [engineReady, setEngineReady] = useState(false);
+  const [engineLoading, setEngineLoading] = useState(true);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [engineVersion, setEngineVersion] = useState('...');
+  const [isDesktop, setIsDesktop] = useState(true);
+
+  const [activeTab, setActiveTab] = useState<TabId>('discover');
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null);
+  const [pendingQuickUrl, setPendingQuickUrl] = useState<string | null>(null);
+  const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
+  const [dismissedClipboardUrls, setDismissedClipboardUrls] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [draggingOver, setDraggingOver] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const dict = useMemo(
+    () => getDictionary(settings?.localeCode ?? null),
+    [settings?.localeCode]
+  );
+
+  // Sync CSS variables & Dark Mode class to document root
+  useEffect(() => {
+    const guiStyle = settings?.guiStyle ?? 'proBlue';
+    const themeMode = settings?.themeMode ?? 'system';
+    const token = GUI_STYLE_TOKENS[guiStyle];
+    const dark = resolveIsDark(themeMode);
+
+    const root = document.documentElement;
+    root.classList.toggle('dark', dark);
+    root.style.setProperty('--omni-primary', dark ? token.primaryDark : token.primaryLight);
+    root.style.setProperty(
+      '--omni-on-primary',
+      dark ? '#0F172A' : '#FFFFFF'
+    );
+    root.style.setProperty(
+      '--omni-primary-container',
+      dark ? token.primaryContainerDark : token.primaryContainerLight
+    );
+    root.style.setProperty(
+      '--omni-on-primary-container',
+      dark ? '#F8FAFC' : '#0F172A'
+    );
+    root.style.setProperty('--omni-glow-a', token.glowA);
+    root.style.setProperty('--omni-glow-b', token.glowB);
+    root.style.setProperty('--omni-card-radius', `${token.cardRadiusPx}px`);
+    root.style.setProperty('--omni-control-radius', `${token.controlRadiusPx}px`);
+  }, [settings?.guiStyle, settings?.themeMode]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const timer = setTimeout(() => setToastMsg(null), 3200);
+    return () => clearTimeout(timer);
+  }, [toastMsg]);
+
+  const bootstrapEngine = useCallback(async (autoUpdateFlag: boolean) => {
+    setEngineLoading(true);
+    setEngineError(null);
+    try {
+      let status = await tauriApi.checkEngineStatus();
+      if (!status.ready) {
+        status = await tauriApi.setupEngine();
+      } else if (autoUpdateFlag) {
+        void tauriApi.updateEngine(status.version).then((upd) => {
+          if (upd.version) setEngineVersion(upd.version);
+        }).catch(() => {});
+      }
+      setEngineVersion(status.version);
+      setEngineReady(status.ready);
+      if (!status.ready) {
+        setEngineError(status.error ?? 'Engine verification failed');
+      }
+    } catch (err) {
+      setEngineReady(false);
+      setEngineError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEngineLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let unlistenTasks: (() => void) | undefined;
+    let unlistenShared: (() => void) | undefined;
+    let unlistenPlugin: (() => void) | undefined;
+
+    (async () => {
+      const [loadedSettings, initialTasks, desktopFlag] = await Promise.all([
+        tauriApi.getSettings(),
+        tauriApi.getTasks(),
+        tauriApi.isDesktopPlatform(),
+      ]);
+      setSettings(loadedSettings);
+      setTasks(initialTasks);
+      setIsDesktop(desktopFlag);
+
+      await bootstrapEngine(loadedSettings.autoCheckEngineUpdate);
+
+      unlistenTasks = await tauriApi.onTasksUpdated(setTasks);
+      unlistenShared = await tauriApi.onSharedUrl((url) => {
+        setActiveTab('discover');
+        setPendingUrl(url);
+      });
+      if (!desktopFlag) {
+        unlistenPlugin = await tauriApi.onAndroidPluginEvents(
+          (payload) => {
+            void tauriApi.reportMobileProgress(payload);
+          },
+          (url) => {
+            setActiveTab('discover');
+            setPendingUrl(url);
+          }
+        );
+      }
+
+      const sharedStartupUrl = await tauriApi.consumeSharedUrl();
+      if (sharedStartupUrl) {
+        setActiveTab('discover');
+        setPendingUrl(sharedStartupUrl);
+      }
+    })();
+
+    return () => {
+      unlistenTasks?.();
+      unlistenShared?.();
+      unlistenPlugin?.();
+    };
+  }, [bootstrapEngine]);
+
+  // Smart clipboard sniffer on window focus
+  useEffect(() => {
+    if (!engineReady || !settings?.clipboardAutoDetect) return;
+    const checkClipboard = async () => {
+      const text = await tauriApi.readClipboardText();
+      const firstUrl = extractUniqueHttpUrls(text)[0];
+      if (
+        firstUrl &&
+        looksLikeMediaUrl(firstUrl) &&
+        !dismissedClipboardUrls.has(firstUrl)
+      ) {
+        setClipboardUrl(firstUrl);
+      }
+    };
+    void checkClipboard();
+    window.addEventListener('focus', checkClipboard);
+    return () => window.removeEventListener('focus', checkClipboard);
+  }, [engineReady, settings?.clipboardAutoDetect, dismissedClipboardUrls]);
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    const saved = await tauriApi.saveSettings(next);
+    setSettings(saved);
+  };
+
+  const activeQueueCount = useMemo(
+    () =>
+      tasks.filter(
+        (item) =>
+          item.status === 'queued' ||
+          item.status === 'fetching' ||
+          item.status === 'downloading' ||
+          item.status === 'postProcessing'
+      ).length,
+    [tasks]
+  );
+
+  const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: 'discover', label: dict.navDiscover, icon: <Download className="h-5 w-5" /> },
+    {
+      id: 'queue',
+      label: dict.navQueue,
+      icon: <ListVideo className="h-5 w-5" />,
+      badge: activeQueueCount,
+    },
+    { id: 'history', label: dict.navHistory, icon: <History className="h-5 w-5" /> },
+    { id: 'settings', label: dict.navSettings, icon: <Settings className="h-5 w-5" /> },
+  ];
+
+  return (
+    <I18nProvider value={dict}>
+      <AmbientBackdrop>
+        {!engineReady || !settings ? (
+          <EngineGate
+            loading={engineLoading}
+            error={engineError}
+            onRetry={() => void bootstrapEngine(settings?.autoCheckEngineUpdate ?? true)}
+          />
+        ) : (
+          <div
+            className="flex min-h-screen w-full flex-col min-[720px]:flex-row"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingOver(true);
+            }}
+            onDragLeave={() => setDraggingOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDraggingOver(false);
+              const raw =
+                e.dataTransfer.getData('text/uri-list') ||
+                e.dataTransfer.getData('text/plain');
+              const first = extractUniqueHttpUrls(raw)[0];
+              if (first) {
+                setActiveTab('discover');
+                setPendingUrl(first);
+              }
+            }}
+          >
+            {/* Desktop Left Navigation Rail (>= 720px) */}
+            <aside className="hidden w-24 shrink-0 flex-col items-center border-r border-[var(--omni-border)] bg-[var(--omni-surface)] py-5 backdrop-blur-md min-[720px]:flex">
+              <div className="mb-6 flex flex-col items-center gap-1.5">
+                <img
+                  src={appIconUrl}
+                  alt={dict.appTitle}
+                  className="h-10 w-10 rounded-xl shadow-md"
+                />
+                <span className="text-[11px] font-bold tracking-wide">{dict.appTitle}</span>
+              </div>
+
+              <nav className="flex w-full flex-col gap-2 px-2">
+                {navItems.map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`relative flex flex-col items-center gap-1 rounded-xl px-2 py-2.5 text-[11px] font-semibold transition ${
+                        active
+                          ? 'bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)]'
+                          : 'text-[var(--omni-text-muted)] hover:bg-black/5 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                      {item.badge && item.badge > 0 ? (
+                        <span className="absolute top-1.5 right-2.5 rounded-full bg-[var(--omni-primary)] px-1.5 font-mono text-[10px] font-bold text-[var(--omni-on-primary)]">
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </nav>
+            </aside>
+
+            {/* Main Content */}
+            <main className="flex-1 overflow-y-auto p-3 pb-20 sm:p-5 min-[720px]:pb-6">
+              {clipboardUrl ? (
+                <div className="mx-auto w-full max-w-[1120px]">
+                  <ClipboardSnifferBar
+                    url={clipboardUrl}
+                    onAnalyze={(u) => {
+                      setDismissedClipboardUrls((prev) => new Set(prev).add(u));
+                      setClipboardUrl(null);
+                      setActiveTab('discover');
+                      setPendingUrl(u);
+                    }}
+                    onQuickDownload={(u) => {
+                      setDismissedClipboardUrls((prev) => new Set(prev).add(u));
+                      setClipboardUrl(null);
+                      setActiveTab('discover');
+                      setPendingQuickUrl(u);
+                    }}
+                    onDismiss={() => {
+                      setDismissedClipboardUrls((prev) => new Set(prev).add(clipboardUrl));
+                      setClipboardUrl(null);
+                    }}
+                  />
+                </div>
+              ) : null}
+
+              {activeTab === 'discover' ? (
+                <DiscoverPage
+                  settings={settings}
+                  pendingUrl={pendingUrl}
+                  pendingQuickDownloadUrl={pendingQuickUrl}
+                  onConsumePendingUrl={() => setPendingUrl(null)}
+                  onConsumePendingQuickUrl={() => setPendingQuickUrl(null)}
+                  onEnqueued={(count) => {
+                    showToast(`${dict.tasksAdded} (${count})`);
+                    setActiveTab('queue');
+                  }}
+                  onToast={showToast}
+                />
+              ) : activeTab === 'queue' ? (
+                <QueuePage tasks={tasks} />
+              ) : activeTab === 'history' ? (
+                <HistoryPage tasks={tasks} />
+              ) : (
+                <SettingsPage
+                  settings={settings}
+                  engineVersion={engineVersion}
+                  isDesktop={isDesktop}
+                  onUpdateSettings={handleSaveSettings}
+                  onEngineVersionUpdated={setEngineVersion}
+                  onToast={showToast}
+                />
+              )}
+            </main>
+
+            {/* Mobile Bottom Navigation (< 720px) */}
+            <nav className="fixed right-0 bottom-0 left-0 z-30 flex items-center justify-around border-t border-[var(--omni-border)] bg-[var(--omni-surface)] py-1.5 backdrop-blur-md min-[720px]:hidden">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`relative flex flex-col items-center gap-0.5 rounded-xl px-4 py-1 text-[11px] font-semibold ${
+                      active ? 'text-[var(--omni-primary)]' : 'text-[var(--omni-text-muted)]'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    {item.badge && item.badge > 0 ? (
+                      <span className="absolute -top-0.5 right-2 rounded-full bg-[var(--omni-primary)] px-1.5 font-mono text-[10px] font-bold text-[var(--omni-on-primary)]">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Drag Overlay */}
+            {draggingOver ? (
+              <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-xs">
+                <div className="omni-card border-2 border-dashed border-[var(--omni-primary)] px-8 py-6 text-base font-bold">
+                  {dict.dropUrlHint}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {/* Floating Toast */}
+        {toastMsg ? (
+          <div className="fixed right-4 bottom-20 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl min-[720px]:bottom-5 dark:bg-slate-100 dark:text-slate-900">
+            {toastMsg}
+          </div>
+        ) : null}
+      </AmbientBackdrop>
+    </I18nProvider>
+  );
+}
+export default App;

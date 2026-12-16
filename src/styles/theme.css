@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+:root {
+  --omni-primary: #1D4ED8;
+  --omni-on-primary: #FFFFFF;
+  --omni-primary-container: #DBEAFE;
+  --omni-on-primary-container: #1E3A8A;
+  --omni-bg: #F6F8FC;
+  --omni-surface: rgba(255, 255, 255, 0.84);
+  --omni-surface-solid: #FFFFFF;
+  --omni-surface-muted: #EFF3F9;
+  --omni-border: rgba(148, 163, 184, 0.28);
+  --omni-text: #0F172A;
+  --omni-text-muted: #475569;
+  --omni-glow-a: rgba(37, 99, 235, 0.16);
+  --omni-glow-b: rgba(14, 165, 233, 0.12);
+  --omni-card-radius: 10px;
+  --omni-control-radius: 8px;
+  --omni-shadow:
+    0 2px 10px -2px rgba(15, 23, 42, 0.05),
+    0 12px 32px -6px rgba(15, 23, 42, 0.08);
+  --omni-shadow-hover:
+    0 4px 16px -2px rgba(15, 23, 42, 0.08),
+    0 18px 40px -8px rgba(15, 23, 42, 0.12);
+}
+
+.dark {
+  --omni-bg: #080E1A;
+  --omni-surface: rgba(15, 23, 42, 0.78);
+  --omni-surface-solid: #0F172A;
+  --omni-surface-muted: #162033;
+  --omni-border: rgba(148, 163, 184, 0.18);
+  --omni-text: #F1F5F9;
+  --omni-text-muted: #94A3B8;
+  --omni-shadow:
+    0 4px 14px -2px rgba(0, 0, 0, 0.42),
+    0 18px 40px -8px rgba(0, 0, 0, 0.52);
+  --omni-shadow-hover:
+    0 8px 20px -2px rgba(0, 0, 0, 0.52),
+    0 22px 48px -8px rgba(0, 0, 0, 0.64);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--omni-bg);
+  color: var(--omni-text);
+  font-family: "Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.omni-backdrop {
+  background-color: var(--omni-bg);
+  background-image:
+    radial-gradient(ellipse 68% 58% at 14% 12%, var(--omni-glow-a), transparent 68%),
+    radial-gradient(ellipse 62% 56% at 88% 84%, var(--omni-glow-b), transparent 68%);
+  background-attachment: fixed;
+}
+
+.omni-card {
+  background: var(--omni-surface);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--omni-border);
+  border-radius: var(--omni-card-radius);
+  box-shadow: var(--omni-shadow);
+  transition: box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.omni-control {
+  border-radius: var(--omni-control-radius);
+}
+
+.omni-primary-btn {
+  background-color: var(--omni-primary);
+  color: var(--omni-on-primary);
+  border-radius: var(--omni-control-radius);
+}
+
+.omni-tonal-btn {
+  background-color: var(--omni-primary-container);
+  color: var(--omni-on-primary-container);
+  border-radius: var(--omni-control-radius);
+}
