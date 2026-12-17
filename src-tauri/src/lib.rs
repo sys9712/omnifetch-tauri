@@ -42,7 +42,28 @@ fn resolve_default_download_dir() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // 桌面端單一實體鎖定：避免同時開啟多個視窗衝突；重複啟動時自動喚醒並聚焦既有主視窗
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+        // 若第二次啟動時帶有外部網址參數，轉發至前端自動填入解析
+        if let Some(url_arg) = argv
+            .iter()
+            .skip(1)
+            .find(|a| a.starts_with("http://") || a.starts_with("https://"))
+        {
+            use tauri::Emitter;
+            let _ = app.emit("sharedUrl", serde_json::json!({ "url": url_arg }));
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())

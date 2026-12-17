@@ -36,6 +36,15 @@ impl EngineError {
 pub fn classify_error(raw: &str) -> AppErrorCode {
     let lower = raw.to_lowercase();
 
+    // 若網址被截斷或影片 ID 不完整，歸類為 InvalidUrl 以便給予清楚提示
+    if lower.contains("truncated_id")
+        || lower.contains("incomplete youtube id")
+        || lower.contains("looks truncated")
+        || lower.contains("not a valid url")
+    {
+        return AppErrorCode::InvalidUrl;
+    }
+
     if lower.contains("drm")
         || lower.contains("widevine")
         || lower.contains("fairplay")

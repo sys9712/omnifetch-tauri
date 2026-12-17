@@ -28,7 +28,8 @@ const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
   defaultAudioFormat: 'mp3',
   filenameTemplate: 'title',
   folderOrgMode: 'flat',
-  skipDuplicates: true,
+  // 預設允許重複下載（skipDuplicates = false），讓使用者可隨時重抓不同畫質或音訊
+  skipDuplicates: false,
   authCookieMode: 'none',
   browserSource: 'chrome',
   cookiesFilePath: '',

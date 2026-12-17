@@ -229,8 +229,8 @@ export function SettingsPage({
         <ToggleRow
           icon={<CheckCircle2 className="h-5 w-5" />}
           label={t.settingsSkipDuplicates}
-          checked={settings.skipDuplicates}
-          onChange={(v) => void patch({ skipDuplicates: v })}
+          checked={!settings.skipDuplicates}
+          onChange={(v) => void patch({ skipDuplicates: !v })}
         />
 
         <Divider />

@@ -186,17 +186,36 @@ pub async fn open_login_window<R: Runtime>(
 ) -> Result<Option<LoginSessionSyncResult>, String> {
     #[cfg(desktop)]
     {
-        let _ = ctx;
+        // 若既有登入視窗已存在，直接喚醒並導向目標登入網址
         if let Some(existing) = app.get_webview_window("omnifetch-login") {
+            let _ = existing.show();
+            let _ = existing.unminimize();
             let _ = existing.set_focus();
             let parsed_url: url::Url = login_url.parse().map_err(|e: url::ParseError| e.to_string())?;
             let _ = existing.navigate(parsed_url);
             return Ok(None);
         }
         let parsed_url: url::Url = login_url.parse().map_err(|e: url::ParseError| e.to_string())?;
+
+        // 為內建安全登入視窗指定獨立且持久化的 Cookie 資料目錄與現代桌面版 User-Agent：
+        // 避免 Linux WebKitGTK 預設 UA 被 Threads / Instagram / Google / X 拒絕而顯示空白頁面
+        let auth_data_dir = ctx.app_data_dir.join("webview_auth");
+        let _ = std::fs::create_dir_all(&auth_data_dir);
+
+        #[cfg(target_os = "macos")]
+        let desktop_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        #[cfg(target_os = "windows")]
+        let desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let desktop_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
         WebviewWindowBuilder::new(&app, "omnifetch-login", WebviewUrl::External(parsed_url))
             .title("萬象流影 — 安全登入視窗（登入後請點擊 App 內的「同步登入狀態」）")
-            .inner_size(500.0, 720.0)
+            .data_directory(auth_data_dir)
+            .user_agent(desktop_ua)
+            .inner_size(520.0, 740.0)
+            .visible(true)
+            .focused(true)
             .center()
             .build()
             .map_err(|e| e.to_string())?;
@@ -441,7 +460,8 @@ pub fn load_or_default_settings(ctx: &AppContext) -> AppSettings {
             default_audio_format: AudioFormat::Mp3,
             filename_template: FilenameTemplate::Title,
             folder_org_mode: FolderOrgMode::Flat,
-            skip_duplicates: true,
+            // 預設允許重複下載（skip_duplicates = false），方便隨時重新抓取不同畫質或音訊
+            skip_duplicates: false,
             auth_cookie_mode: AuthCookieMode::None,
             browser_source: BrowserSource::Chrome,
             cookies_file_path: String::new(),

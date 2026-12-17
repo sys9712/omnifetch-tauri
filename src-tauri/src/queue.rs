@@ -611,6 +611,9 @@ impl DownloadQueueManager {
                 t.progress = 1.0;
                 t.speed_text = None;
                 t.eta_text = None;
+                // 下載成功時務必清除先前重試留下的錯誤狀態，避免完成項目仍顯示錯誤訊息
+                t.error_code = None;
+                t.error_detail = None;
                 t.output_path = output_path;
                 t.updated_at = Utc::now().timestamp_millis();
                 title = t.request.title.clone();

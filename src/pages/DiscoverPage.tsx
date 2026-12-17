@@ -94,6 +94,8 @@ export function DiscoverPage({
   const [videoContainer, setVideoContainer] = useState<VideoContainer>(settings.defaultVideoContainer);
   const [audioFormat, setAudioFormat] = useState<AudioFormat>(settings.defaultAudioFormat);
   const [filenameTemplate, setFilenameTemplate] = useState<FilenameTemplate>(settings.filenameTemplate);
+  // 允許重複下載選項（預設勾選，即 skipDuplicates = false）
+  const [allowDuplicate, setAllowDuplicate] = useState<boolean>(!settings.skipDuplicates);
 
   const [embedThumbnail, setEmbedThumbnail] = useState(true);
   const [embedMetadata, setEmbedMetadata] = useState(true);
@@ -112,10 +114,12 @@ export function DiscoverPage({
     setVideoContainer(settings.defaultVideoContainer);
     setAudioFormat(settings.defaultAudioFormat);
     setFilenameTemplate(settings.filenameTemplate);
+    setAllowDuplicate(!settings.skipDuplicates);
   }, [
     settings.defaultVideoContainer,
     settings.defaultAudioFormat,
     settings.filenameTemplate,
+    settings.skipDuplicates,
   ]);
 
   const buildBaseRequest = (url: string, title: string, overrides?: Partial<DownloadRequest>): DownloadRequest => ({
@@ -140,7 +144,7 @@ export function DiscoverPage({
     folderOrgMode: settings.folderOrgMode,
     concurrentFragments: settings.concurrentFragments,
     rateLimit: settings.rateLimit.trim() || null,
-    skipDuplicates: settings.skipDuplicates,
+    skipDuplicates: !allowDuplicate,
     sponsorBlockCategories: sponsorCats,
     splitChapters,
     cookiesFile: null,
@@ -258,6 +262,8 @@ export function DiscoverPage({
 
   const handleSubmitBatch = async () => {
     if (batchUrls.length === 0) return;
+    setErrorCode(null);
+    setErrorDetail(null);
     const reqs = batchUrls.map((u) => buildBaseRequest(u, u, { formatId: null, audioFormatId: null }));
     await tauriApi.enqueueDownloads(reqs);
     onEnqueued(reqs.length);
@@ -265,12 +271,16 @@ export function DiscoverPage({
 
   const handleSubmitSingle = async () => {
     if (!mediaInfo) return;
+    setErrorCode(null);
+    setErrorDetail(null);
     await tauriApi.enqueueDownloads([buildBaseRequest(mediaInfo.url, mediaInfo.title)]);
     onEnqueued(1);
   };
 
   const handleSubmitPreset = async (presetMode: DownloadMode) => {
     if (!mediaInfo) return;
+    setErrorCode(null);
+    setErrorDetail(null);
     await tauriApi.enqueueDownloads([
       buildBaseRequest(mediaInfo.url, mediaInfo.title, {
         mode: presetMode,
@@ -291,6 +301,8 @@ export function DiscoverPage({
     if (!mediaInfo) return;
     const selected = mediaInfo.entries.filter((e) => selectedPlaylistIds.includes(e.id));
     if (selected.length === 0) return;
+    setErrorCode(null);
+    setErrorDetail(null);
     const reqs = selected.map((entry) =>
       buildBaseRequest(entry.url, entry.title, {
         thumbnailUrl: entry.thumbnailUrl,
@@ -353,7 +365,18 @@ export function DiscoverPage({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 允許重複下載選項（預設勾選） */}
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--omni-border)] px-2.5 py-1 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={allowDuplicate}
+                onChange={(e) => setAllowDuplicate(e.target.checked)}
+                className="accent-[var(--omni-primary)]"
+              />
+              <span>{t.allowDuplicateLabel}</span>
+            </label>
+
             {!isBatchMode ? (
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--omni-border)] px-2.5 py-1 text-xs font-medium">
                 <input
@@ -387,7 +410,13 @@ export function DiscoverPage({
                 <input
                   type="url"
                   value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
+                  onChange={(e) => {
+                    setUrlInput(e.target.value);
+                    if (errorCode) {
+                      setErrorCode(null);
+                      setErrorDetail(null);
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       if (quickDirectMode) {
