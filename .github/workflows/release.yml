@@ -5,6 +5,18 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      target:
+        description: '建置目標平台（未特別指定時預設僅建置 linux）'
+        required: false
+        default: 'linux'
+        type: choice
+        options:
+          - linux
+          - all
+          - windows
+          - macos
+          - android
 
 permissions:
   contents: write
@@ -36,6 +48,7 @@ jobs:
   build-linux:
     name: Build Linux Portable (.tar.gz)
     needs: test
+    if: github.event_name != 'workflow_dispatch' || inputs.target == '' || inputs.target == 'linux' || inputs.target == 'all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +80,7 @@ jobs:
   build-windows:
     name: Build Windows Portable (.exe)
     needs: test
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'windows' || inputs.target == 'all'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,6 +106,7 @@ jobs:
   build-macos:
     name: Build macOS Portable (.zip)
     needs: test
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'macos' || inputs.target == 'all'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,6 +138,7 @@ jobs:
   build-android:
     name: Build Android arm64-v8a Slim APK
     needs: test
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'android' || inputs.target == 'all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
