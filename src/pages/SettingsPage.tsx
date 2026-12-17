@@ -424,6 +424,9 @@ export function SettingsPage({
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAuth ? 'animate-spin' : ''}`} />
                 {t.settingsSyncBrowserNow}
               </button>
+              <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
+                macOS 提示：讀取 Chrome/Edge/Brave 時若跳出鑰匙圈（Keychain）提示請點「允許」；Safari 需於「系統設定 → 完全磁碟取用權限」授權。若仍受系統阻擋，於 macOS 上可改用「App 內建安全登入視窗」（原生 WKWebView）或 Firefox。
+              </p>
             </div>
           </>
         ) : null}

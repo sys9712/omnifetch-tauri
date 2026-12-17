@@ -318,45 +318,41 @@ pub async fn sync_browser_cookies<R: Runtime>(
         if let Some(parent) = export_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut cmd = tokio::process::Command::new(ytdlp);
-        cmd.args([
-            "--ignore-errors",
-            "--cookies-from-browser",
-            browser.as_ytdlp_flag(),
-            "--cookies",
-            &export_path.to_string_lossy(),
-            "--skip-download",
-            "--no-warnings",
-            "https://www.threads.com/",
-        ]);
-        #[cfg(target_os = "windows")]
-        {
-            cmd.creation_flags(0x08000000);
-        }
-        let out = cmd.output().await.map_err(|e| e.to_string())?;
 
-        let count = if let Ok(content) = std::fs::read_to_string(&export_path) {
-            content
-                .lines()
-                .filter(|l| {
-                    let t = l.trim();
-                    !t.is_empty() && (!t.starts_with('#') || t.starts_with("#HttpOnly_"))
-                })
-                .count()
-        } else {
-            0
-        };
+        // 移除舊的匯出檔，避免讀取到過期快取
+        let _ = std::fs::remove_file(&export_path);
+
+        // 步驟 1：先嘗試預設瀏覽器設定檔；若為 0 筆且未觸發系統權限拒絕，再自動偵測次要 Profile（如 Profile 1/2）
+        let (mut count, mut last_stderr) =
+            run_ytdlp_browser_export(&ytdlp, browser.as_ytdlp_flag(), &export_path).await?;
+
+        if count == 0 && !is_permission_or_keychain_error(&last_stderr) {
+            for profile in find_secondary_browser_profiles(browser) {
+                let spec = format!("{}:{profile}", browser.as_ytdlp_flag());
+                let (c, err) = run_ytdlp_browser_export(&ytdlp, &spec, &export_path).await?;
+                if c > 0 {
+                    count = c;
+                    break;
+                }
+                if !err.is_empty() {
+                    last_stderr = err;
+                }
+                if is_permission_or_keychain_error(&last_stderr) {
+                    break;
+                }
+            }
+        }
 
         if count == 0 {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             ctx.logger.log(
                 "AUTH",
-                &format!("Browser sync ({}) yielded 0 cookies: {}", browser.as_ytdlp_flag(), stderr),
+                &format!(
+                    "Browser sync ({}) yielded 0 cookies: {}",
+                    browser.as_ytdlp_flag(),
+                    last_stderr
+                ),
             );
-            return Err(format!(
-                "未能從 {} 讀取到 Cookie（請確認該瀏覽器已登入或先關閉瀏覽器視窗後重試）",
-                browser.as_ytdlp_flag()
-            ));
+            return Err(format_browser_sync_error(browser, &last_stderr));
         }
 
         let mut settings = load_or_default_settings(&ctx);
@@ -492,4 +488,180 @@ pub fn load_or_default_settings(ctx: &AppContext) -> AppSettings {
         });
     s.session_cookies_count = count_session_cookies(&ctx.app_data_dir);
     s
+}
+
+/// 執行 `yt-dlp --cookies-from-browser <spec> --cookies <export_path>` 抽取本機瀏覽器 Cookie，
+/// 並回傳成功寫入的有效 Cookie 筆數與標準錯誤輸出（用於診斷 macOS Keychain 或權限問題）。
+#[cfg(desktop)]
+async fn run_ytdlp_browser_export(
+    ytdlp: &std::path::Path,
+    browser_spec: &str,
+    export_path: &std::path::Path,
+) -> Result<(usize, String), String> {
+    let mut cmd = tokio::process::Command::new(ytdlp);
+    cmd.args([
+        "--ignore-errors",
+        "--cookies-from-browser",
+        browser_spec,
+        "--cookies",
+        &export_path.to_string_lossy(),
+        "--skip-download",
+        "https://www.threads.com/",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().await.map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    let count = if let Ok(content) = std::fs::read_to_string(export_path) {
+        content
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && (!t.starts_with('#') || t.starts_with("#HttpOnly_"))
+            })
+            .count()
+    } else {
+        0
+    };
+    Ok((count, stderr))
+}
+
+/// 偵測除預設 `Default` 外之次要瀏覽器設定檔資料夾（例如 `Profile 1`、`Profile 2`）。
+/// 用途：若使用者主要在 Chrome 第二設定檔登入網站，預設只讀 `Default` 會回傳 0 筆或遺漏登入狀態。
+#[cfg(desktop)]
+fn find_secondary_browser_profiles(browser: BrowserSource) -> Vec<String> {
+    let Some(home) = dirs::home_dir() else {
+        return vec![];
+    };
+
+    #[cfg(target_os = "macos")]
+    let base_dir = match browser {
+        BrowserSource::Chrome => Some(home.join("Library/Application Support/Google/Chrome")),
+        BrowserSource::Edge => Some(home.join("Library/Application Support/Microsoft Edge")),
+        BrowserSource::Brave => {
+            Some(home.join("Library/Application Support/BraveSoftware/Brave-Browser"))
+        }
+        BrowserSource::Chromium => Some(home.join("Library/Application Support/Chromium")),
+        _ => None,
+    };
+
+    #[cfg(target_os = "linux")]
+    let base_dir = match browser {
+        BrowserSource::Chrome => Some(home.join(".config/google-chrome")),
+        BrowserSource::Edge => Some(home.join(".config/microsoft-edge")),
+        BrowserSource::Brave => Some(home.join(".config/BraveSoftware/Brave-Browser")),
+        BrowserSource::Chromium => Some(home.join(".config/chromium")),
+        _ => None,
+    };
+
+    #[cfg(target_os = "windows")]
+    let base_dir = std::env::var_os("LOCALAPPDATA").and_then(|local| {
+        let root = PathBuf::from(local);
+        match browser {
+            BrowserSource::Chrome => Some(root.join("Google/Chrome/User Data")),
+            BrowserSource::Edge => Some(root.join("Microsoft/Edge/User Data")),
+            BrowserSource::Brave => Some(root.join("BraveSoftware/Brave-Browser/User Data")),
+            BrowserSource::Chromium => Some(root.join("Chromium/User Data")),
+            _ => None,
+        }
+    });
+
+    let Some(dir) = base_dir else {
+        return vec![];
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut profiles: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let p = entry.path();
+            if p.is_dir() && name.starts_with("Profile ") && p.join("Cookies").exists() {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    profiles.sort();
+    profiles
+}
+
+#[cfg(any(desktop, test))]
+fn is_permission_or_keychain_error(stderr: &str) -> bool {
+    let lower = stderr.to_lowercase();
+    lower.contains("keychain")
+        || lower.contains("keyring")
+        || lower.contains("safe storage")
+        || lower.contains("operation not permitted")
+        || lower.contains("permission")
+        || lower.contains("failed to decrypt")
+}
+
+/// 依據 `yt-dlp` 實際回傳之錯誤訊息產生可對應排除步驟的繁體中文說明。
+#[cfg(any(desktop, test))]
+fn format_browser_sync_error(browser: BrowserSource, stderr: &str) -> String {
+    let name = browser.as_ytdlp_flag();
+    let lower = stderr.to_lowercase();
+
+    if lower.contains("keychain")
+        || lower.contains("keyring")
+        || lower.contains("safe storage")
+        || lower.contains("user interaction is not allowed")
+        || lower.contains("failed to decrypt")
+    {
+        return format!(
+            "macOS 鑰匙圈（Keychain）拒絕或無法解密 {name} Cookie：若系統跳出取用「Chrome Safe Storage」詢問框請點「允許／永遠允許」；或建議直接改用 macOS 原生「App 內建安全登入視窗」／Firefox。"
+        );
+    }
+
+    if lower.contains("operation not permitted") || lower.contains("permission") {
+        return format!(
+            "系統權限不足，無法讀取 {name} Cookie：請於 macOS「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權萬象流影後重試，或改用「App 內建安全登入視窗」。"
+        );
+    }
+
+    if lower.contains("could not find") && lower.contains("cookies database") {
+        return format!(
+            "找不到 {name} 的 Cookie 資料庫，請確認已安裝並登入該瀏覽器（若為多重設定檔，請先切換到主要設定檔）。"
+        );
+    }
+
+    let summary = stderr
+        .lines()
+        .rev()
+        .find(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with("WARNING:")
+        })
+        .map(str::trim)
+        .unwrap_or("");
+
+    if summary.is_empty() {
+        format!("未能從 {name} 讀取到 Cookie（請確認該瀏覽器已登入或先關閉瀏覽器視窗後重試）")
+    } else {
+        format!("未能從 {name} 讀取到 Cookie（{summary}）")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_macos_keychain_and_permission_sync_errors() {
+        let keychain_err = "ERROR: Failed to decrypt with keyring: Chrome Safe Storage";
+        assert!(is_permission_or_keychain_error(keychain_err));
+        let msg = format_browser_sync_error(BrowserSource::Chrome, keychain_err);
+        assert!(msg.contains("Keychain"));
+
+        let perm_err = "PermissionError: [Errno 1] Operation not permitted: '.../Cookies.binarycookies'";
+        assert!(is_permission_or_keychain_error(perm_err));
+        let perm_msg = format_browser_sync_error(BrowserSource::Safari, perm_err);
+        assert!(perm_msg.contains("完全磁碟取用權限"));
+    }
 }
