@@ -40,7 +40,7 @@ export function App() {
     [settings?.localeCode]
   );
 
-  // Sync CSS variables & Dark Mode class to document root
+  // 同步 CSS 變數、深色主題類別與原生表單控制項配色（colorScheme）至文件根節點
   useEffect(() => {
     const guiStyle = settings?.guiStyle ?? 'proBlue';
     const themeMode = settings?.themeMode ?? 'system';
@@ -49,6 +49,7 @@ export function App() {
 
     const root = document.documentElement;
     root.classList.toggle('dark', dark);
+    root.style.colorScheme = dark ? 'dark' : 'light';
     root.style.setProperty('--omni-primary', dark ? token.primaryDark : token.primaryLight);
     root.style.setProperty(
       '--omni-on-primary',
