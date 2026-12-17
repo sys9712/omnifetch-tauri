@@ -141,6 +141,9 @@ pub async fn extract_threads_media(
     let mut saw_rate_limit = false;
 
     for target in &candidates {
+        let mut need_curl_fallback = false;
+        let mut reqwest_got_429 = false;
+
         match client.get(target).headers(headers.clone()).send().await {
             Ok(res) => {
                 let status = res.status().as_u16();
@@ -148,19 +151,16 @@ pub async fn extract_threads_media(
                 let html = res.text().await.unwrap_or_default();
 
                 if status == 429 {
-                    saw_rate_limit = true;
+                    reqwest_got_429 = true;
+                    need_curl_fallback = true;
                     logger.log_diagnostic(
                         "THREADS",
                         &format!(
-                            "reqwest RATE_LIMITED target={target} status=429 final={final_uri} len={} (aborting further retries)",
+                            "reqwest RATE_LIMITED target={target} status=429 final={final_uri} len={}; trying curl OpenSSL fallback",
                             html.len()
                         ),
                     );
-                    diagnostics.push(format!("http(429, len={})", html.len()));
-                    break;
-                }
-
-                if !html.is_empty() {
+                } else if !html.is_empty() {
                     if let Some(info) = parse_html(
                         &html,
                         &parsed.clean_url,
@@ -192,6 +192,7 @@ pub async fn extract_threads_media(
                     );
                     diagnostics.push(format!("http({status}, len={})", html.len()));
                 } else {
+                    need_curl_fallback = true;
                     logger.log_diagnostic(
                         "THREADS",
                         &format!("reqwest EMPTY target={target} status={status} final={final_uri}"),
@@ -200,10 +201,75 @@ pub async fn extract_threads_media(
                 }
             }
             Err(e) => {
+                need_curl_fallback = true;
                 saw_network_error = true;
                 logger.log_diagnostic("THREADS", &format!("reqwest ERROR target={target} err={e}"));
                 diagnostics.push("http(err)".to_string());
             }
+        }
+
+        // 桌面端備援：reqwest 使用 rustls 指紋較易觸發 Meta 邊緣節點 HTTP 429，
+        // 改以系統 curl（OpenSSL / Schannel）重試同一目標；若 curl 仍回傳 429 才立即中止。
+        #[cfg(desktop)]
+        if need_curl_fallback {
+            let cookie_header = headers
+                .get(COOKIE)
+                .and_then(|v| v.to_str().ok());
+            match fetch_via_curl(target, cookie_header, proxy_url).await {
+                Some((curl_status, curl_html)) => {
+                    if curl_status == 429 {
+                        saw_rate_limit = true;
+                        logger.log_diagnostic(
+                            "THREADS",
+                            &format!(
+                                "curl RATE_LIMITED target={target} status=429 len={} (aborting further retries)",
+                                curl_html.len()
+                            ),
+                        );
+                        diagnostics.push(format!("curl(429, len={})", curl_html.len()));
+                        break;
+                    }
+                    if !curl_html.is_empty() {
+                        if let Some(info) = parse_html(
+                            &curl_html,
+                            &parsed.clean_url,
+                            parsed.shortcode.as_deref(),
+                            parsed.username.as_deref(),
+                        ) {
+                            logger.log_diagnostic(
+                                "THREADS",
+                                &format!(
+                                    "curl SUCCESS target={target} status={curl_status} len={} formats={} playlist={}",
+                                    curl_html.len(),
+                                    info.video_formats.len(),
+                                    info.is_playlist
+                                ),
+                            );
+                            return Ok(info);
+                        }
+                        if looks_like_login_wall(&curl_html, target) {
+                            saw_login_wall = true;
+                        }
+                        diagnostics.push(format!("curl({curl_status}, len={})", curl_html.len()));
+                    } else {
+                        diagnostics.push(format!("curl({curl_status}, empty)"));
+                    }
+                }
+                None => {
+                    if reqwest_got_429 {
+                        saw_rate_limit = true;
+                        diagnostics.push("http(429, len=0)".to_string());
+                        break;
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(desktop))]
+        if reqwest_got_429 {
+            saw_rate_limit = true;
+            diagnostics.push("http(429, len=0)".to_string());
+            break;
         }
     }
 
@@ -724,6 +790,63 @@ fn default_headers() -> HeaderMap {
     headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("document"));
     headers.insert("Upgrade-Insecure-Requests", HeaderValue::from_static("1"));
     headers
+}
+
+/// 透過系統內建 `curl`（OpenSSL / Schannel）擷取頁面 HTML：
+/// 用途：在 `reqwest`（rustls）因 TLS 指紋遭 Meta 邊緣節點回傳 HTTP 429 時作為備援。
+#[cfg(desktop)]
+async fn fetch_via_curl(
+    url: &str,
+    cookie_header: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Option<(u16, String)> {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-sSL",
+        "--max-time",
+        "20",
+        "-A",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "-H",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "-H",
+        "Accept-Language: zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "-H",
+        "Sec-Fetch-Site: none",
+        "-H",
+        "Sec-Fetch-Mode: navigate",
+        "-H",
+        "Sec-Fetch-Dest: document",
+        "-w",
+        "\n__OMNI_STATUS__:%{http_code}",
+    ]);
+    if let Some(cookie) = cookie_header.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("-b").arg(cookie);
+    }
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("-x").arg(proxy);
+    }
+    cmd.arg(url);
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    let out = cmd.output().await.ok()?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let marker = "\n__OMNI_STATUS__:";
+    if let Some(idx) = raw.rfind(marker) {
+        let body = raw[..idx].to_string();
+        let status = raw[idx + marker.len()..].trim().parse::<u16>().unwrap_or(0);
+        if status > 0 {
+            return Some((status, body));
+        }
+    }
+    if !raw.trim().is_empty() {
+        return Some((200, raw.into_owned()));
+    }
+    None
 }
 
 #[cfg(test)]

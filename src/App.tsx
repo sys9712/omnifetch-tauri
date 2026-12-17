@@ -50,7 +50,12 @@ export function App() {
     const root = document.documentElement;
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
+    root.style.setProperty('--omni-bg', dark ? token.bgDark : token.bgLight);
     root.style.setProperty('--omni-primary', dark ? token.primaryDark : token.primaryLight);
+    root.style.setProperty(
+      '--omni-primary-end',
+      dark ? token.primaryEndDark : token.primaryEndLight
+    );
     root.style.setProperty(
       '--omni-on-primary',
       dark ? '#0F172A' : '#FFFFFF'
@@ -231,13 +236,15 @@ export function App() {
             }}
           >
             {/* Desktop Left Navigation Rail (>= 720px) */}
-            <aside className="hidden w-24 shrink-0 flex-col items-center border-r border-[var(--omni-border)] bg-[var(--omni-surface)] py-5 backdrop-blur-md min-[720px]:flex">
+            <aside className="hidden w-24 shrink-0 flex-col items-center border-r border-[var(--omni-border)] bg-[var(--omni-surface)] py-5 backdrop-blur-xl min-[720px]:flex">
               <div className="mb-6 flex flex-col items-center gap-1.5">
-                <img
-                  src={appIconUrl}
-                  alt={dict.appTitle}
-                  className="h-10 w-10 rounded-xl shadow-md"
-                />
+                <div className="rounded-2xl p-1 shadow-[0_6px_20px_-4px_var(--omni-glow-a)] ring-1 ring-white/15">
+                  <img
+                    src={appIconUrl}
+                    alt={dict.appTitle}
+                    className="h-10 w-10 rounded-xl"
+                  />
+                </div>
                 <span className="text-[11px] font-bold tracking-wide">{dict.appTitle}</span>
               </div>
 
@@ -251,10 +258,13 @@ export function App() {
                       onClick={() => setActiveTab(item.id)}
                       className={`relative flex flex-col items-center gap-1 rounded-xl px-2 py-2.5 text-[11px] font-semibold transition ${
                         active
-                          ? 'bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)]'
+                          ? 'bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)] shadow-sm ring-1 ring-[var(--omni-primary)]/25'
                           : 'text-[var(--omni-text-muted)] hover:bg-black/5 dark:hover:bg-white/5'
                       }`}
                     >
+                      {active ? (
+                        <span className="absolute top-2.5 bottom-2.5 left-0.5 w-1 rounded-full bg-[var(--omni-primary)]" />
+                      ) : null}
                       {item.icon}
                       <span>{item.label}</span>
                       {item.badge && item.badge > 0 ? (

@@ -320,6 +320,7 @@ pub async fn sync_browser_cookies<R: Runtime>(
         }
         let mut cmd = tokio::process::Command::new(ytdlp);
         cmd.args([
+            "--ignore-errors",
             "--cookies-from-browser",
             browser.as_ytdlp_flag(),
             "--cookies",
@@ -332,7 +333,7 @@ pub async fn sync_browser_cookies<R: Runtime>(
         {
             cmd.creation_flags(0x08000000);
         }
-        let _ = cmd.output().await;
+        let out = cmd.output().await.map_err(|e| e.to_string())?;
 
         let count = if let Ok(content) = std::fs::read_to_string(&export_path) {
             content
@@ -345,6 +346,18 @@ pub async fn sync_browser_cookies<R: Runtime>(
         } else {
             0
         };
+
+        if count == 0 {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            ctx.logger.log(
+                "AUTH",
+                &format!("Browser sync ({}) yielded 0 cookies: {}", browser.as_ytdlp_flag(), stderr),
+            );
+            return Err(format!(
+                "未能從 {} 讀取到 Cookie（請確認該瀏覽器已登入或先關閉瀏覽器視窗後重試）",
+                browser.as_ytdlp_flag()
+            ));
+        }
 
         let mut settings = load_or_default_settings(&ctx);
         settings.auth_cookie_mode = AuthCookieMode::BrowserSync;
