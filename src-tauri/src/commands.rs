@@ -202,12 +202,13 @@ pub async fn open_login_window<R: Runtime>(
         let auth_data_dir = ctx.app_data_dir.join("webview_auth");
         let _ = std::fs::create_dir_all(&auth_data_dir);
 
-        #[cfg(target_os = "macos")]
-        let desktop_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        // Linux（WebKitGTK）與 macOS（WKWebView）本質為 WebKit 核心，若偽裝成 Chrome UA 會導致
+        // Meta（Threads / IG）下發 Chrome 專用腳本而空白或登入迴圈，故改用相符的 Safari WebKit UA；
+        // Windows（WebView2）為 Chromium 核心則使用 Chrome UA。
         #[cfg(target_os = "windows")]
         let desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let desktop_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        #[cfg(not(target_os = "windows"))]
+        let desktop_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
 
         WebviewWindowBuilder::new(&app, "omnifetch-login", WebviewUrl::External(parsed_url))
             .title("萬象流影 — 安全登入視窗（登入後請點擊 App 內的「同步登入狀態」）")

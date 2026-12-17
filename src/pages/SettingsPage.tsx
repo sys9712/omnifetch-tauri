@@ -476,6 +476,11 @@ export function SettingsPage({
                   </button>
                 ) : null}
               </div>
+              {isDesktop ? (
+                <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
+                  提示：部分 Linux 桌面環境的 WebKitGTK 對 Threads / Instagram 跨站登入支援有限；若遇到空白頁或重複跳回登入頁，建議改用上方「一鍵同步本機瀏覽器登入狀態」（Chrome / Firefox / Brave）。
+                </p>
+              ) : null}
             </div>
           </>
         ) : null}
