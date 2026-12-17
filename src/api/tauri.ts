@@ -2,6 +2,7 @@ import { addPluginListener, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { open } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import type {
   AppErrorCode,
   AppSettings,
@@ -173,6 +174,15 @@ export const tauriApi = {
       }
     }
     await navigator.clipboard.writeText(text);
+  },
+
+  /** 使用系統預設瀏覽器開啟外部網址（供登入或參考連結使用） */
+  openExternalUrl: async (url: string): Promise<void> => {
+    if (isTauriRuntime()) {
+      await openUrl(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   },
 
   onTasksUpdated: (cb: (tasks: DownloadTask[]) => void): Promise<UnlistenFn> => {

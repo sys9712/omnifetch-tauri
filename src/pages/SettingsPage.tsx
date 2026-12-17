@@ -477,9 +477,29 @@ export function SettingsPage({
                 ) : null}
               </div>
               {isDesktop ? (
-                <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
-                  提示：部分 Linux 桌面環境的 WebKitGTK 對 Threads / Instagram 跨站登入支援有限；若遇到空白頁或重複跳回登入頁，建議改用上方「一鍵同步本機瀏覽器登入狀態」（Chrome / Firefox / Brave）。
-                </p>
+                <div className="space-y-2 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] p-2.5">
+                  <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
+                    提示：Linux 的 WebKitGTK 內建視窗常遭 Threads / IG 阻擋（顯示空白或重複跳回登入）；建議直接用本機 Chrome / Firefox 登入並同步 Cookie：
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void tauriApi.openExternalUrl(activeLoginUrl)}
+                      className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      改用系統瀏覽器開啟登入頁
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void patch({ authCookieMode: 'browserSync' })}
+                      className="omni-control inline-flex items-center gap-1.5 border border-[var(--omni-border)] px-2.5 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      切換至瀏覽器 Cookie 同步
+                    </button>
+                  </div>
+                </div>
               ) : null}
             </div>
           </>

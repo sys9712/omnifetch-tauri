@@ -51,6 +51,12 @@ export function App() {
     root.classList.toggle('dark', dark);
     root.style.colorScheme = dark ? 'dark' : 'light';
     root.style.setProperty('--omni-bg', dark ? token.bgDark : token.bgLight);
+    root.style.setProperty('--omni-surface', dark ? token.surfaceDark : token.surfaceLight);
+    root.style.setProperty(
+      '--omni-surface-solid',
+      dark ? token.surfaceSolidDark : token.surfaceSolidLight
+    );
+    root.style.setProperty('--omni-border', dark ? token.borderDark : token.borderLight);
     root.style.setProperty('--omni-primary', dark ? token.primaryDark : token.primaryLight);
     root.style.setProperty(
       '--omni-primary-end',
@@ -280,6 +286,22 @@ export function App() {
 
             {/* Main Content */}
             <main className="flex-1 overflow-y-auto p-3 pb-20 sm:p-5 min-[720px]:pb-6">
+              <div className="mx-auto mb-3.5 flex w-full max-w-[1120px] items-center justify-between gap-2 rounded-[var(--omni-card-radius)] border border-[var(--omni-border)] bg-[var(--omni-surface)] px-4 py-2.5 backdrop-blur-xl">
+                <div className="flex items-center gap-2.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--omni-primary)] shadow-[0_0_10px_var(--omni-primary)]" />
+                  <h1 className="text-sm font-bold tracking-wide">
+                    {navItems.find((n) => n.id === activeTab)?.label ?? dict.appTitle}
+                  </h1>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-[var(--omni-text-muted)]">
+                  <span className="hidden rounded-full border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] px-2.5 py-0.5 font-mono sm:inline-block">
+                    yt-dlp {engineVersion}
+                  </span>
+                  <span className="rounded-full bg-[var(--omni-primary-container)] px-2.5 py-0.5 font-semibold text-[var(--omni-on-primary-container)]">
+                    {dict.appTitle}
+                  </span>
+                </div>
+              </div>
               {clipboardUrl ? (
                 <div className="mx-auto w-full max-w-[1120px]">
                   <ClipboardSnifferBar

@@ -123,16 +123,33 @@ pub async fn extract_threads_media(
     }
 
     let mut candidates = Vec::new();
-    if let (Some(user), Some(code)) = (&parsed.username, &parsed.shortcode) {
-        candidates.push(format!("https://www.threads.com/@{user}/post/{code}/embed"));
-        candidates.push(format!("https://www.threads.net/@{user}/post/{code}/embed"));
+    let embed_urls: Vec<String> = if let (Some(user), Some(code)) = (&parsed.username, &parsed.shortcode) {
+        vec![
+            format!("https://www.threads.com/@{user}/post/{code}/embed"),
+            format!("https://www.threads.net/@{user}/post/{code}/embed"),
+        ]
     } else if let Some(code) = &parsed.shortcode {
-        candidates.push(format!("https://www.threads.com/t/{code}/embed"));
-        candidates.push(format!("https://www.threads.net/t/{code}/embed"));
-    }
-    candidates.push(parsed.clean_url.clone());
-    if parsed.clean_url.contains("threads.com") {
-        candidates.push(parsed.clean_url.replacen("threads.com", "threads.net", 1));
+        vec![
+            format!("https://www.threads.com/t/{code}/embed"),
+            format!("https://www.threads.net/t/{code}/embed"),
+        ]
+    } else {
+        Vec::new()
+    };
+
+    // 若已載入登入 Cookie，優先請求主貼文網址（/embed 端點常對匿名或邊緣請求直接回傳 429）
+    if has_cookies {
+        candidates.push(parsed.clean_url.clone());
+        if parsed.clean_url.contains("threads.com") {
+            candidates.push(parsed.clean_url.replacen("threads.com", "threads.net", 1));
+        }
+        candidates.extend(embed_urls);
+    } else {
+        candidates.extend(embed_urls);
+        candidates.push(parsed.clean_url.clone());
+        if parsed.clean_url.contains("threads.com") {
+            candidates.push(parsed.clean_url.replacen("threads.com", "threads.net", 1));
+        }
     }
 
     let mut diagnostics = Vec::new();
@@ -141,6 +158,7 @@ pub async fn extract_threads_media(
     let mut saw_rate_limit = false;
 
     for target in &candidates {
+        let is_embed = target.ends_with("/embed");
         let mut need_curl_fallback = false;
         let mut reqwest_got_429 = false;
 
@@ -209,7 +227,7 @@ pub async fn extract_threads_media(
         }
 
         // 桌面端備援：reqwest 使用 rustls 指紋較易觸發 Meta 邊緣節點 HTTP 429，
-        // 改以系統 curl（OpenSSL / Schannel）重試同一目標；若 curl 仍回傳 429 才立即中止。
+        // 改以系統 curl（OpenSSL / Schannel）重試同一目標；若主貼文頁面仍回傳 429 才立即中止。
         #[cfg(desktop)]
         if need_curl_fallback {
             let cookie_header = headers
@@ -222,12 +240,15 @@ pub async fn extract_threads_media(
                         logger.log_diagnostic(
                             "THREADS",
                             &format!(
-                                "curl RATE_LIMITED target={target} status=429 len={} (aborting further retries)",
+                                "curl RATE_LIMITED target={target} status=429 len={}",
                                 curl_html.len()
                             ),
                         );
                         diagnostics.push(format!("curl(429, len={})", curl_html.len()));
-                        break;
+                        if !is_embed {
+                            break;
+                        }
+                        continue;
                     }
                     if !curl_html.is_empty() {
                         if let Some(info) = parse_html(
@@ -259,7 +280,9 @@ pub async fn extract_threads_media(
                     if reqwest_got_429 {
                         saw_rate_limit = true;
                         diagnostics.push("http(429, len=0)".to_string());
-                        break;
+                        if !is_embed {
+                            break;
+                        }
                     }
                 }
             }
@@ -269,7 +292,9 @@ pub async fn extract_threads_media(
         if reqwest_got_429 {
             saw_rate_limit = true;
             diagnostics.push("http(429, len=0)".to_string());
-            break;
+            if !is_embed {
+                break;
+            }
         }
     }
 

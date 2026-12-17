@@ -126,7 +126,7 @@ pub async fn fetch_metadata<R: Runtime>(
         match extract_threads_media(url, cookies_file, proxy_url, logger).await {
             Ok(info) => return Ok(info),
             Err(e) => {
-                if e.code == AppErrorCode::RateLimited {
+                if e.code == AppErrorCode::RateLimited && cookies_from_browser.is_none() {
                     return Err(e);
                 }
                 logger.log_diagnostic(
