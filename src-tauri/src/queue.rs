@@ -333,7 +333,7 @@ impl DownloadQueueManager {
                     task.request.audio_format_id = None;
                 }
                 Err(e) => {
-                    if e.code == AppErrorCode::RateLimited {
+                    if e.code == AppErrorCode::RateLimited && task.request.cookies_from_browser.is_none() {
                         self.finish_failed(app, &task_id, e.code, e.raw_message);
                         return;
                     }

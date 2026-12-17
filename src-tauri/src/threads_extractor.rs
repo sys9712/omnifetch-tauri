@@ -81,20 +81,19 @@ pub async fn extract_threads_media(
         .build()
         .map_err(|e| EngineError::new(AppErrorCode::Network, e.to_string()))?;
 
-    let mut headers = default_headers();
-    let mut has_cookies = false;
-    if let Some(cf) = cookies_file.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(content) = fs::read_to_string(cf) {
-            if let Some(cookie_header) =
-                parse_netscape_cookies(&content, &["threads.com", "threads.net", "instagram.com"])
-            {
-                if let Ok(hv) = HeaderValue::from_str(&cookie_header) {
-                    headers.insert(COOKIE, hv);
-                    has_cookies = true;
-                }
-            }
-        }
-    }
+    // 讀取 Netscape cookies 檔案內容，並依目標網域（threads.com / threads.net）各自抽取；
+    // 嚴格避免混入 instagram.com 的 csrftoken / sessionid，否則 Threads 會回傳 404 或 429。
+    let cookies_content = cookies_file
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|cf| fs::read_to_string(cf).ok());
+    let cookies_for_com = cookies_content
+        .as_deref()
+        .and_then(|c| parse_netscape_cookies(c, &["threads.com"]));
+    let cookies_for_net = cookies_content
+        .as_deref()
+        .and_then(|c| parse_netscape_cookies(c, &["threads.net"]));
+    let has_cookies = cookies_for_com.is_some() || cookies_for_net.is_some();
 
     let mut parsed = parse_threads_url(raw_url);
     logger.log_diagnostic(
@@ -109,20 +108,54 @@ pub async fn extract_threads_media(
         ),
     );
 
+    // 步驟 1：若為 /share/<id> 等尚未包含貼文 shortcode 的短網址，先用無 Cookie 的簡潔 SSR 標頭追蹤 302 轉址
+    // 註：Meta 對帶有混雜 Cookie 或偽裝標頭的 /share/ 請求可能直接回傳 404，因此優先匿名解析真實貼文路徑。
     if parsed.shortcode.is_none() {
-        if let Ok(res) = client.get(&parsed.clean_url).headers(headers.clone()).send().await {
+        let ssr_headers = ssr_embed_headers();
+        if let Ok(res) = client.get(&parsed.clean_url).headers(ssr_headers).send().await {
+            let status = res.status().as_u16();
             let final_url = res.url().to_string();
             logger.log_diagnostic(
                 "THREADS",
-                &format!("redirect probe status={} final={final_url}", res.status().as_u16()),
+                &format!("redirect probe (ssr) status={status} final={final_url}"),
             );
-            if !final_url.is_empty() {
-                parsed = parse_threads_url(&final_url);
+            if status < 400 && !final_url.is_empty() {
+                let probed = parse_threads_url(&final_url);
+                if probed.shortcode.is_some() {
+                    parsed = probed;
+                }
+            }
+        }
+
+        // 若 reqwest 受 TLS 指紋限制未能成功導向真實貼文網址，於桌面端改用系統 curl（OpenSSL）解析轉址
+        #[cfg(desktop)]
+        if parsed.shortcode.is_none() {
+            if let Some((c_status, final_url)) =
+                resolve_redirect_via_curl(&parsed.clean_url, proxy_url).await
+            {
+                logger.log_diagnostic(
+                    "THREADS",
+                    &format!("redirect probe (curl) status={c_status} final={final_url}"),
+                );
+                let probed = parse_threads_url(&final_url);
+                if probed.shortcode.is_some() {
+                    parsed = probed;
+                }
             }
         }
     }
 
-    let mut candidates = Vec::new();
+    // 步驟 2：組裝候選請求策略清單
+    // 1) /embed 搭配精簡 SSR 標頭（無 Cookie / 無 Chrome Sec-Fetch-*）：Threads 會直接回傳含 <video> 的 44KB HTML
+    // 2) 若有該網域的 Cookie，再以瀏覽器標頭存取主貼文（支援私密或需登入貼文）
+    // 3) 若僅有 /share/ 等尚未解析之連結，也補上 SSR / 瀏覽器請求嘗試
+    struct CandidateReq {
+        url: String,
+        use_ssr_headers: bool,
+        use_cookies: bool,
+    }
+
+    let mut candidates: Vec<CandidateReq> = Vec::new();
     let embed_urls: Vec<String> = if let (Some(user), Some(code)) = (&parsed.username, &parsed.shortcode) {
         vec![
             format!("https://www.threads.com/@{user}/post/{code}/embed"),
@@ -137,19 +170,47 @@ pub async fn extract_threads_media(
         Vec::new()
     };
 
-    // 若已載入登入 Cookie，優先請求主貼文網址（/embed 端點常對匿名或邊緣請求直接回傳 429）
+    for u in &embed_urls {
+        candidates.push(CandidateReq {
+            url: u.clone(),
+            use_ssr_headers: true,
+            use_cookies: false,
+        });
+    }
+
     if has_cookies {
-        candidates.push(parsed.clean_url.clone());
+        candidates.push(CandidateReq {
+            url: parsed.clean_url.clone(),
+            use_ssr_headers: false,
+            use_cookies: true,
+        });
         if parsed.clean_url.contains("threads.com") {
-            candidates.push(parsed.clean_url.replacen("threads.com", "threads.net", 1));
+            candidates.push(CandidateReq {
+                url: parsed.clean_url.replacen("threads.com", "threads.net", 1),
+                use_ssr_headers: false,
+                use_cookies: true,
+            });
         }
-        candidates.extend(embed_urls);
-    } else {
-        candidates.extend(embed_urls);
-        candidates.push(parsed.clean_url.clone());
-        if parsed.clean_url.contains("threads.com") {
-            candidates.push(parsed.clean_url.replacen("threads.com", "threads.net", 1));
+        for u in &embed_urls {
+            candidates.push(CandidateReq {
+                url: u.clone(),
+                use_ssr_headers: false,
+                use_cookies: true,
+            });
         }
+    }
+
+    candidates.push(CandidateReq {
+        url: parsed.clean_url.clone(),
+        use_ssr_headers: true,
+        use_cookies: false,
+    });
+    if parsed.clean_url.contains("threads.com") {
+        candidates.push(CandidateReq {
+            url: parsed.clean_url.replacen("threads.com", "threads.net", 1),
+            use_ssr_headers: true,
+            use_cookies: false,
+        });
     }
 
     let mut diagnostics = Vec::new();
@@ -157,12 +218,34 @@ pub async fn extract_threads_media(
     let mut saw_login_wall = false;
     let mut saw_rate_limit = false;
 
-    for target in &candidates {
+    for cand in &candidates {
+        let target = &cand.url;
         let is_embed = target.ends_with("/embed");
+        let mut req_headers = if cand.use_ssr_headers {
+            ssr_embed_headers()
+        } else {
+            default_headers()
+        };
+
+        let cookie_str = if cand.use_cookies {
+            if target.contains("threads.net") {
+                cookies_for_net.as_deref()
+            } else {
+                cookies_for_com.as_deref()
+            }
+        } else {
+            None
+        };
+        if let Some(cs) = cookie_str {
+            if let Ok(hv) = HeaderValue::from_str(cs) {
+                req_headers.insert(COOKIE, hv);
+            }
+        }
+
         let mut need_curl_fallback = false;
         let mut reqwest_got_429 = false;
 
-        match client.get(target).headers(headers.clone()).send().await {
+        match client.get(target).headers(req_headers).send().await {
             Ok(res) => {
                 let status = res.status().as_u16();
                 let final_uri = res.url().to_string();
@@ -174,7 +257,9 @@ pub async fn extract_threads_media(
                     logger.log_diagnostic(
                         "THREADS",
                         &format!(
-                            "reqwest RATE_LIMITED target={target} status=429 final={final_uri} len={}; trying curl OpenSSL fallback",
+                            "reqwest RATE_LIMITED target={target} ssr={} cookies={} status=429 final={final_uri} len={}; trying curl fallback",
+                            cand.use_ssr_headers,
+                            cookie_str.is_some(),
                             html.len()
                         ),
                     );
@@ -188,7 +273,8 @@ pub async fn extract_threads_media(
                         logger.log_diagnostic(
                             "THREADS",
                             &format!(
-                                "reqwest SUCCESS target={target} status={status} len={} formats={} playlist={}",
+                                "reqwest SUCCESS target={target} ssr={} status={status} len={} formats={} playlist={}",
+                                cand.use_ssr_headers,
                                 html.len(),
                                 info.video_formats.len(),
                                 info.is_playlist
@@ -199,10 +285,14 @@ pub async fn extract_threads_media(
                     if looks_like_login_wall(&html, &final_uri) {
                         saw_login_wall = true;
                     }
+                    if cand.use_ssr_headers && status >= 400 {
+                        need_curl_fallback = true;
+                    }
                     logger.log_diagnostic(
                         "THREADS",
                         &format!(
-                            "reqwest MISS target={target} status={status} final={final_uri} len={} has_vv={} has_video={}",
+                            "reqwest MISS target={target} ssr={} status={status} final={final_uri} len={} has_vv={} has_video={}",
+                            cand.use_ssr_headers,
                             html.len(),
                             html.contains("video_versions"),
                             html.contains("<video")
@@ -213,7 +303,10 @@ pub async fn extract_threads_media(
                     need_curl_fallback = true;
                     logger.log_diagnostic(
                         "THREADS",
-                        &format!("reqwest EMPTY target={target} status={status} final={final_uri}"),
+                        &format!(
+                            "reqwest EMPTY target={target} ssr={} status={status} final={final_uri}",
+                            cand.use_ssr_headers
+                        ),
                     );
                     diagnostics.push(format!("http({status}, empty)"));
                 }
@@ -226,26 +319,23 @@ pub async fn extract_threads_media(
             }
         }
 
-        // 桌面端備援：reqwest 使用 rustls 指紋較易觸發 Meta 邊緣節點 HTTP 429，
-        // 改以系統 curl（OpenSSL / Schannel）重試同一目標；若主貼文頁面仍回傳 429 才立即中止。
+        // 桌面端備援：當 reqwest 因 rustls 指紋遭 429 或回傳異常時，改用系統 curl（OpenSSL / Schannel）重試
         #[cfg(desktop)]
         if need_curl_fallback {
-            let cookie_header = headers
-                .get(COOKIE)
-                .and_then(|v| v.to_str().ok());
-            match fetch_via_curl(target, cookie_header, proxy_url).await {
+            match fetch_via_curl(target, cand.use_ssr_headers, cookie_str, proxy_url).await {
                 Some((curl_status, curl_html)) => {
                     if curl_status == 429 {
                         saw_rate_limit = true;
                         logger.log_diagnostic(
                             "THREADS",
                             &format!(
-                                "curl RATE_LIMITED target={target} status=429 len={}",
+                                "curl RATE_LIMITED target={target} ssr={} status=429 len={}",
+                                cand.use_ssr_headers,
                                 curl_html.len()
                             ),
                         );
                         diagnostics.push(format!("curl(429, len={})", curl_html.len()));
-                        if !is_embed {
+                        if !is_embed && !cand.use_ssr_headers {
                             break;
                         }
                         continue;
@@ -260,7 +350,8 @@ pub async fn extract_threads_media(
                             logger.log_diagnostic(
                                 "THREADS",
                                 &format!(
-                                    "curl SUCCESS target={target} status={curl_status} len={} formats={} playlist={}",
+                                    "curl SUCCESS target={target} ssr={} status={curl_status} len={} formats={} playlist={}",
+                                    cand.use_ssr_headers,
                                     curl_html.len(),
                                     info.video_formats.len(),
                                     info.is_playlist
@@ -280,7 +371,7 @@ pub async fn extract_threads_media(
                     if reqwest_got_429 {
                         saw_rate_limit = true;
                         diagnostics.push("http(429, len=0)".to_string());
-                        if !is_embed {
+                        if !is_embed && !cand.use_ssr_headers {
                             break;
                         }
                     }
@@ -292,7 +383,7 @@ pub async fn extract_threads_media(
         if reqwest_got_429 {
             saw_rate_limit = true;
             diagnostics.push("http(429, len=0)".to_string());
-            if !is_embed {
+            if !is_embed && !cand.use_ssr_headers {
                 break;
             }
         }
@@ -701,6 +792,9 @@ fn extract_video_tag_urls(html: &str) -> Vec<String> {
     for cap in re.captures_iter(html) {
         if let Some(m) = cap.get(1) {
             let unescaped = unescape_html(m.as_str());
+            if unescaped.contains("rsrc.php") {
+                continue;
+            }
             if seen.insert(unescaped.clone()) {
                 urls.push(unescaped);
             }
@@ -725,6 +819,9 @@ fn extract_escaped_mp4_urls(html: &str) -> Vec<String> {
                     .replace(r"\u0026", "&")
                     .replace(r"\u003d", "="),
             );
+            if unescaped.contains("rsrc.php") {
+                continue;
+            }
             if seen.insert(unescaped.clone()) {
                 urls.push(unescaped);
             }
@@ -791,6 +888,16 @@ fn looks_like_login_wall(html: &str, final_url: &str) -> bool {
         && !lower.contains("<video")
 }
 
+/// 精簡的 SSR / 嵌入預覽請求標頭（模擬一般 curl，不帶 Chrome Sec-Fetch 與 Cookie）：
+/// 設計目的：Threads `/embed` 與 `/share/` 轉址端點對此標頭會直接回傳輕量 44KB 含 `<video>` 之 HTML，
+/// 不會觸發 289KB JS 登入牆或 `HTTP 429`。
+fn ssr_embed_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static("curl/8.5.0"));
+    headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+    headers
+}
+
 fn default_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -817,34 +924,73 @@ fn default_headers() -> HeaderMap {
     headers
 }
 
-/// 透過系統內建 `curl`（OpenSSL / Schannel）擷取頁面 HTML：
-/// 用途：在 `reqwest`（rustls）因 TLS 指紋遭 Meta 邊緣節點回傳 HTTP 429 時作為備援。
+/// 透過系統 `curl` 解析 Threads `/share/...` 短網址之最終轉址目的地。
 #[cfg(desktop)]
-async fn fetch_via_curl(
-    url: &str,
-    cookie_header: Option<&str>,
-    proxy_url: Option<&str>,
-) -> Option<(u16, String)> {
+async fn resolve_redirect_via_curl(url: &str, proxy_url: Option<&str>) -> Option<(u16, String)> {
+    #[cfg(target_os = "windows")]
+    let null_sink = "NUL";
+    #[cfg(not(target_os = "windows"))]
+    let null_sink = "/dev/null";
+
     let mut cmd = tokio::process::Command::new("curl");
     cmd.args([
         "-sSL",
         "--max-time",
-        "20",
+        "15",
         "-A",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "-H",
-        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "-H",
-        "Accept-Language: zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        "-H",
-        "Sec-Fetch-Site: none",
-        "-H",
-        "Sec-Fetch-Mode: navigate",
-        "-H",
-        "Sec-Fetch-Dest: document",
+        "curl/8.5.0",
+        "-o",
+        null_sink,
         "-w",
-        "\n__OMNI_STATUS__:%{http_code}",
+        "%{http_code} %{url_effective}",
     ]);
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("-x").arg(proxy);
+    }
+    cmd.arg(url);
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+
+    let out = cmd.output().await.ok()?;
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (code_str, eff_url) = raw.split_once(' ')?;
+    let status = code_str.trim().parse::<u16>().ok()?;
+    Some((status, eff_url.trim().to_string()))
+}
+
+/// 透過系統內建 `curl`（OpenSSL / Schannel）擷取頁面 HTML：
+/// 用途：在 `reqwest`（rustls）因 TLS 指紋遭 Meta 邊緣節點回傳 HTTP 429 或異常時作為備援。
+#[cfg(desktop)]
+async fn fetch_via_curl(
+    url: &str,
+    use_ssr_headers: bool,
+    cookie_header: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Option<(u16, String)> {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args(["-sSL", "--max-time", "20"]);
+    if use_ssr_headers {
+        cmd.args(["-A", "curl/8.5.0", "-H", "Accept: */*"]);
+    } else {
+        cmd.args([
+            "-A",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "-H",
+            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "-H",
+            "Accept-Language: zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+            "-H",
+            "Sec-Fetch-Site: none",
+            "-H",
+            "Sec-Fetch-Mode: navigate",
+            "-H",
+            "Sec-Fetch-Dest: document",
+        ]);
+    }
+    cmd.args(["-w", "\n__OMNI_STATUS__:%{http_code}"]);
     if let Some(cookie) = cookie_header.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("-b").arg(cookie);
     }
@@ -920,5 +1066,31 @@ mod tests {
         let broken = r#"<script type="application/json">{"bad": [{"url":"https:\/\/scontent-tpe1-1.cdninstagram.com\/o1\/clip.mp4?a=1\u0026b=2"}</script>"#;
         let fallback = parse_html(broken, "https://www.threads.com/@u/post/X", Some("X"), Some("u")).unwrap();
         assert_eq!(fallback.url, "https://scontent-tpe1-1.cdninstagram.com/o1/clip.mp4?a=1&b=2");
+    }
+
+    #[test]
+    fn extracts_ssr_embed_video_and_ignores_rsrc_placeholders() {
+        let embed_html = r#"
+            <video controls="1" loop="1"><source src="https://scontent-ord5-2.cdninstagram.com/o1/v/clip.mp4?a=1&amp;b=2"/></video>
+            <script type="application/json">{"url":"https:\/\/static.cdninstagram.com\/rsrc.php\/y_\/r\/i8Ek3A1myhR.mp4"}</script>
+        "#;
+        let info = parse_html(embed_html, "https://www.threads.com/@zerotang2/post/DhAszJakYgL", Some("DhAszJakYgL"), Some("zerotang2")).unwrap();
+        assert_eq!(info.url, "https://scontent-ord5-2.cdninstagram.com/o1/v/clip.mp4?a=1&b=2");
+
+        let only_rsrc = r#"<script type="application/json">{"url":"https:\/\/static.cdninstagram.com\/rsrc.php\/y_\/r\/i8Ek3A1myhR.mp4"}</script>"#;
+        assert!(parse_html(only_rsrc, "https://www.threads.com/@u/post/X", Some("X"), Some("u")).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live internet access to threads.com"]
+    async fn live_extracts_threads_share_and_post_urls() {
+        let dir = std::env::temp_dir().join(format!("omnifetch_threads_live_{}", uuid::Uuid::new_v4()));
+        let logger = DebugLogService::new(&dir);
+        logger.set_enabled(true);
+
+        let res1 = extract_threads_media("https://www.threads.com/share/FOPBWGvMi", None, None, &logger).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let info = res1.expect("Should extract /share/FOPBWGvMi cleanly");
+        assert!(info.url.contains(".mp4"), "Expected mp4 url, got {}", info.url);
     }
 }
