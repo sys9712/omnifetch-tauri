@@ -632,7 +632,8 @@ export function SettingsPage({
       {/* 4. Appearance & Language */}
       <SectionBlock icon={<Palette className="h-4 w-4" />} title={t.settingsAppearance}>
         <ResponsiveField icon={<Palette className="h-5 w-5" />} label={t.settingsGuiStyle}>
-          <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
+          {/* 固定採 2 欄 × 3 列（2×3）網格排列 6 款視覺風格，確保桌面與窄版視窗皆不擁擠 */}
+          <div className="grid w-full grid-cols-2 gap-2">
             {(
               [
                 ['proBlue', t.styleProBlue],
