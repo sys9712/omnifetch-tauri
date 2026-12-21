@@ -11,16 +11,20 @@ use crate::auth_cookies::{
     count_browser_sync_cookies, detect_installed_browsers, resolve_auth_for_request,
 };
 #[cfg(desktop)]
-use crate::auth_cookies::browser_export_cookies_path;
+use crate::auth_cookies::{
+    browser_export_cookies_path, probe_browser_profiles, stage_cookies_database, BrowserProbeError,
+};
+#[cfg(target_os = "macos")]
+use crate::auth_cookies::export_macos_chromium_cookies_native;
 use crate::db::AppDatabase;
 use crate::debug_log::DebugLogService;
 use crate::engine::{fetch_metadata, get_engine_status, setup_engine, update_engine};
 use crate::error_mapper::EngineError;
 use crate::models::{
     AppSettings, AudioFormat, AudioStrategy, AuthCookieMode, BrowserCookieSyncResult,
-    BrowserSource, CookieDomainStats, DetectedBrowserInfo, DownloadMode, DownloadRequest,
-    DownloadTask, EngineStatus, EngineUpdateResult, FilenameTemplate, FolderOrgMode, GuiStyle,
-    MediaInfo, ThemeMode, VideoContainer,
+    BrowserProfileInfo, BrowserSource, CookieDomainStats, DetectedBrowserInfo, DownloadMode,
+    DownloadRequest, DownloadTask, EngineStatus, EngineUpdateResult, FilenameTemplate,
+    FolderOrgMode, GuiStyle, MediaInfo, ThemeMode, VideoContainer,
 };
 use crate::queue::DownloadQueueManager;
 
@@ -230,19 +234,66 @@ pub fn analyze_cookies_file(path: String) -> Result<CookieDomainStats, String> {
     Ok(stats)
 }
 
+/// 列出指定瀏覽器本機探勘到的所有有效設定檔（Profile），若權限不足則回傳明確的 macOS TCC 引導說明。
+///
+/// 用途說明：供設定頁渲染 Profile 下拉選單，並即時呈現實際探勘到的 Chrome / Beta / Canary 設定檔名稱。
+///
+/// 設計思路：直接呼叫 `auth_cookies::probe_browser_profiles`，將 `BrowserProbeError` 映射為繁體中文指引。
+///
+/// 使用方式：傳入 `BrowserSource`，回傳 `Vec<BrowserProfileInfo>`。
+#[tauri::command]
+pub fn list_browser_profiles(browser: BrowserSource) -> Result<Vec<BrowserProfileInfo>, String> {
+    #[cfg(desktop)]
+    {
+        probe_browser_profiles(browser).map_err(|e| format_probe_error(browser, &e))
+    }
+    #[cfg(mobile)]
+    {
+        let _ = browser;
+        Ok(vec![])
+    }
+}
+
+/// 一鍵開啟 macOS「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」頁面。
+///
+/// 用途說明：當偵測到 macOS TCC 阻擋讀取 Chrome / Safari Cookie 資料庫時，協助使用者快速授權。
+///
+/// 設計思路：僅於 macOS 呼叫系統 `open` 指令開啟對應 Privacy URL scheme。
+///
+/// 使用方式：由設定頁錯誤診斷區塊的權限引導按鈕觸發。
+#[tauri::command]
+pub fn open_macos_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("僅支援 macOS 系統".into())
+    }
+}
+
 /// 同步本機瀏覽器 Cookie 並寫入快取檔，回傳總筆數、命中的 Profile 與各平臺分佈統計。
 ///
-/// 用途說明：透過 `yt-dlp --cookies-from-browser` 抽取本機 Chrome / Edge / Firefox / Brave / Safari Cookie。
+/// 用途說明：根治 macOS 上 `yt-dlp` 將權限不足、鎖檔或 `Network/Cookies` 路徑差異誤報為「找不到資料庫」的問題。
+///
 /// 設計思路：
-/// 1. 優先抽取預設 Profile，若 0 筆且非鑰匙圈或權限錯誤，自動依序試探 `Profile 1..N`。
-/// 2. 寫入成功後立即統計各站（Threads、IG、YouTube、X、Bilibili）筆數並寫回設定。
-/// 3. 若 macOS 出現鑰匙圈拒存取或權限不足，回傳明確可執行的排除指引。
-/// 使用方式：傳入 `BrowserSource`，回傳 `BrowserCookieSyncResult`。
+/// 1. 先由 Rust 主動探勘瀏覽器資料夾與 `Local State`（含 Chrome Beta / Canary / 自訂名稱設定檔），精確區分 `PermissionDenied` 與 `NotInstalled`。
+/// 2. 針對 Chromium 系列將來源 `Cookies` 安全快照至暫存目錄 `auth/browser_stage/Cookies`，避開背景鎖檔並避免誤讀 `Safe Browsing Cookies`。
+/// 3. 先執行 `yt-dlp --cookies-from-browser`，若 macOS 仍失敗或回傳 0 筆，自動切換為 macOS 原生 Keychain + Rust AES-128-CBC 解密備援。
+/// 4. 寫入成功後立即統計各站（Threads、IG、YouTube、X、Bilibili）筆數並寫回設定。
+///
+/// 使用方式：傳入 `BrowserSource` 與選填之 `profile_path`（空字串或 `None` 表自動依序探勘）。
 #[tauri::command]
 pub async fn sync_browser_cookies<R: Runtime>(
     app: AppHandle<R>,
     ctx: State<'_, AppContext>,
     browser: BrowserSource,
+    profile_path: Option<String>,
 ) -> Result<BrowserCookieSyncResult, String> {
     let _ = app;
     #[cfg(desktop)]
@@ -251,6 +302,7 @@ pub async fn sync_browser_cookies<R: Runtime>(
             return Err("yt-dlp not ready".into());
         };
         let export_path = browser_export_cookies_path(&ctx.app_data_dir);
+        let stage_dir = ctx.app_data_dir.join("auth").join("browser_stage");
         if let Some(parent) = export_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -258,28 +310,190 @@ pub async fn sync_browser_cookies<R: Runtime>(
         // 移除舊的匯出檔，避免讀取到過期快取
         let _ = std::fs::remove_file(&export_path);
 
-        // 步驟 1：先嘗試預設瀏覽器設定檔；若為 0 筆且未觸發系統權限拒絕，再自動偵測次要 Profile（如 Profile 1/2）
-        let mut used_profile = String::from("Default");
-        let (mut count, mut last_stderr) =
-            run_ytdlp_browser_export(&ytdlp, browser.as_ytdlp_flag(), &export_path).await?;
+        // 步驟 1：由 Rust 主動探勘真實 Profile 路徑並精確區分 TCC 權限不足與未安裝
+        let probed_profiles = match probe_browser_profiles(browser) {
+            Ok(list) => list,
+            Err(probe_err) => {
+                let msg = format_probe_error(browser, &probe_err);
+                ctx.logger.log(
+                    "AUTH",
+                    &format!(
+                        "Browser probe ({}) failed: {:?} -> {}",
+                        browser.as_ytdlp_flag(),
+                        probe_err,
+                        msg
+                    ),
+                );
+                return Err(msg);
+            }
+        };
 
-        if count == 0 && !is_permission_or_keychain_error(&last_stderr) {
-            for profile in find_secondary_browser_profiles(browser) {
-                let spec = format!("{}:{profile}", browser.as_ytdlp_flag());
-                let (c, err) = run_ytdlp_browser_export(&ytdlp, &spec, &export_path).await?;
-                if c > 0 {
-                    count = c;
-                    used_profile = profile;
+        let requested_profile = profile_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let target_profiles: Vec<BrowserProfileInfo> = if let Some(req) = requested_profile {
+            let matched: Vec<BrowserProfileInfo> = probed_profiles
+                .iter()
+                .filter(|p| p.profile_path == req || p.cookies_db_path == req || p.id == req)
+                .cloned()
+                .collect();
+            if matched.is_empty() {
+                probed_profiles
+            } else {
+                matched
+            }
+        } else {
+            probed_profiles
+        };
+
+        ctx.logger.log(
+            "AUTH",
+            &format!(
+                "Browser probe ({}) found {} candidate profile(s): {}",
+                browser.as_ytdlp_flag(),
+                target_profiles.len(),
+                target_profiles
+                    .iter()
+                    .map(|p| format!("{}[{}]={}", p.browser_channel, p.id, p.cookies_db_path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+
+        let is_chromium = matches!(
+            browser,
+            BrowserSource::Chrome
+                | BrowserSource::Edge
+                | BrowserSource::Brave
+                | BrowserSource::Chromium
+        );
+
+        let mut count = 0usize;
+        let mut used_profile = String::new();
+        let mut last_stderr = String::new();
+
+        // 步驟 2：依優先順序嘗試每個候選設定檔
+        for profile in &target_profiles {
+            if is_chromium {
+                let staged_db = match stage_cookies_database(
+                    std::path::Path::new(&profile.cookies_db_path),
+                    &stage_dir,
+                ) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        ctx.logger.log(
+                            "AUTH",
+                            &format!(
+                                "Stage DB failed for {} ({}): {}",
+                                profile.browser_channel, profile.id, err
+                            ),
+                        );
+                        last_stderr = err;
+                        if is_permission_or_keychain_error(&last_stderr) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+
+                // 方法 1：優先使用扁平快照目錄呼叫 yt-dlp，避免 WAL 鎖檔與誤讀副檔
+                let spec = format!("{}:{}", browser.as_ytdlp_flag(), stage_dir.to_string_lossy());
+                let (ytdlp_count, ytdlp_err) =
+                    run_ytdlp_browser_export(&ytdlp, &spec, &export_path).await?;
+                if ytdlp_count > 0 {
+                    count = ytdlp_count;
+                    used_profile = format!("{} · {}", profile.browser_channel, profile.display_name);
                     break;
                 }
-                if !err.is_empty() {
-                    last_stderr = err;
+                if !ytdlp_err.is_empty() {
+                    ctx.logger.log(
+                        "AUTH",
+                        &format!(
+                            "yt-dlp export yielded 0 for {} ({}): {}",
+                            profile.browser_channel, profile.id, ytdlp_err
+                        ),
+                    );
+                    last_stderr = ytdlp_err;
                 }
-                if is_permission_or_keychain_error(&last_stderr) {
+
+                // 方法 2（macOS 原生備援）：由主程式透過 security 指令與純 Rust AES-128-CBC 直接解密
+                #[cfg(target_os = "macos")]
+                {
+                    match export_macos_chromium_cookies_native(
+                        browser,
+                        &profile.browser_channel,
+                        &staged_db,
+                        &export_path,
+                    ) {
+                        Ok(native_count) if native_count > 0 => {
+                            ctx.logger.log(
+                                "AUTH",
+                                &format!(
+                                    "Native macOS decrypt succeeded for {} ({}): {} cookies",
+                                    profile.browser_channel, profile.id, native_count
+                                ),
+                            );
+                            count = native_count;
+                            used_profile = format!(
+                                "{} · {} (native)",
+                                profile.browser_channel, profile.display_name
+                            );
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(native_err) => {
+                            ctx.logger.log(
+                                "AUTH",
+                                &format!(
+                                    "Native macOS decrypt failed for {} ({}): {}",
+                                    profile.browser_channel, profile.id, native_err
+                                ),
+                            );
+                            if !native_err.is_empty() {
+                                last_stderr = native_err;
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = staged_db;
+            } else {
+                // Firefox / Safari：直接傳遞對應設定檔路徑，失敗時再嘗試預設旗標
+                let spec = if matches!(browser, BrowserSource::Safari) {
+                    format!("{}:{}", browser.as_ytdlp_flag(), profile.cookies_db_path)
+                } else {
+                    format!("{}:{}", browser.as_ytdlp_flag(), profile.profile_path)
+                };
+                let (c1, err1) = run_ytdlp_browser_export(&ytdlp, &spec, &export_path).await?;
+                if c1 > 0 {
+                    count = c1;
+                    used_profile = profile.display_name.clone();
                     break;
+                }
+                if !err1.is_empty() {
+                    last_stderr = err1;
+                }
+                let (c2, err2) =
+                    run_ytdlp_browser_export(&ytdlp, browser.as_ytdlp_flag(), &export_path).await?;
+                if c2 > 0 {
+                    count = c2;
+                    used_profile = profile.display_name.clone();
+                    break;
+                }
+                if !err2.is_empty() {
+                    last_stderr = err2;
                 }
             }
+
+            if is_permission_or_keychain_error(&last_stderr) {
+                break;
+            }
         }
+
+        // 步驟 3：清理暫存 SQLite 快照目錄，避免殘留敏感資料副本
+        let _ = std::fs::remove_dir_all(&stage_dir);
 
         if count == 0 {
             ctx.logger.log(
@@ -293,11 +507,14 @@ pub async fn sync_browser_cookies<R: Runtime>(
             return Err(format_browser_sync_error(browser, &last_stderr));
         }
 
-        // 步驟 2：解析匯出結果並計算各站分佈統計
+        // 步驟 4：解析匯出結果並計算各站分佈統計
         let stats = analyze_browser_sync_cookies(&ctx.app_data_dir);
         let mut settings = load_or_default_settings(&ctx);
         settings.auth_cookie_mode = AuthCookieMode::BrowserSync;
         settings.browser_source = browser;
+        if let Some(req) = requested_profile {
+            settings.browser_profile = req.to_string();
+        }
         settings.browser_cookies_count = count;
         let _ = ctx.db.save_settings(&settings);
 
@@ -325,7 +542,7 @@ pub async fn sync_browser_cookies<R: Runtime>(
     }
     #[cfg(mobile)]
     {
-        let _ = (ctx, browser);
+        let _ = (ctx, browser, profile_path);
         Err("Browser sync is desktop only".into())
     }
 }
@@ -419,6 +636,7 @@ pub fn load_or_default_settings(ctx: &AppContext) -> AppSettings {
             skip_duplicates: false,
             auth_cookie_mode: AuthCookieMode::None,
             browser_source: BrowserSource::Chrome,
+            browser_profile: String::new(),
             cookies_file_path: String::new(),
             browser_cookies_count: 0,
             auto_sync_browser_cookies: true,
@@ -474,69 +692,30 @@ async fn run_ytdlp_browser_export(
     Ok((count, stderr))
 }
 
-/// 偵測除預設 `Default` 外之次要瀏覽器設定檔資料夾（例如 `Profile 1`、`Profile 2`）。
-/// 用途：若使用者主要在 Chrome 第二設定檔登入網站，預設只讀 `Default` 會回傳 0 筆或遺漏登入狀態。
+/// 將主動探勘瀏覽器設定檔之 `BrowserProbeError` 轉為可對應排除步驟的繁體中文說明。
+///
+/// 用途說明：在呼叫 `yt-dlp` 前即準確告訴使用者是「macOS 權限被擋」、「未安裝」還是「尚未登入建立 Cookies 檔」。
 #[cfg(desktop)]
-fn find_secondary_browser_profiles(browser: BrowserSource) -> Vec<String> {
-    let Some(home) = dirs::home_dir() else {
-        return vec![];
-    };
-
-    #[cfg(target_os = "macos")]
-    let base_dir = match browser {
-        BrowserSource::Chrome => Some(home.join("Library/Application Support/Google/Chrome")),
-        BrowserSource::Edge => Some(home.join("Library/Application Support/Microsoft Edge")),
-        BrowserSource::Brave => {
-            Some(home.join("Library/Application Support/BraveSoftware/Brave-Browser"))
-        }
-        BrowserSource::Chromium => Some(home.join("Library/Application Support/Chromium")),
-        _ => None,
-    };
-
-    #[cfg(target_os = "linux")]
-    let base_dir = match browser {
-        BrowserSource::Chrome => Some(home.join(".config/google-chrome")),
-        BrowserSource::Edge => Some(home.join(".config/microsoft-edge")),
-        BrowserSource::Brave => Some(home.join(".config/BraveSoftware/Brave-Browser")),
-        BrowserSource::Chromium => Some(home.join(".config/chromium")),
-        _ => None,
-    };
-
-    #[cfg(target_os = "windows")]
-    let base_dir = std::env::var_os("LOCALAPPDATA").and_then(|local| {
-        let root = PathBuf::from(local);
-        match browser {
-            BrowserSource::Chrome => Some(root.join("Google/Chrome/User Data")),
-            BrowserSource::Edge => Some(root.join("Microsoft/Edge/User Data")),
-            BrowserSource::Brave => Some(root.join("BraveSoftware/Brave-Browser/User Data")),
-            BrowserSource::Chromium => Some(root.join("Chromium/User Data")),
-            _ => None,
-        }
-    });
-
-    let Some(dir) = base_dir else {
-        return vec![];
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut profiles: Vec<String> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let p = entry.path();
-            if p.is_dir()
-                && name.starts_with("Profile ")
-                && (p.join("Cookies").exists() || p.join("Network").join("Cookies").exists())
-            {
-                Some(name)
+fn format_probe_error(browser: BrowserSource, err: &BrowserProbeError) -> String {
+    let name = browser.as_ytdlp_flag();
+    match err {
+        BrowserProbeError::PermissionDenied { path } => format!(
+            "系統權限不足，macOS 阻擋讀取 {name} Cookie 資料庫（{path}）：請於「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權萬象流影並重啟 App 後重試，或改用「Firefox」／匯入 cookies.txt。"
+        ),
+        BrowserProbeError::NotInstalled { scanned_dirs } => {
+            if scanned_dirs.is_empty() {
+                format!("未偵測到 {name} 瀏覽器，請確認已安裝並登入後重試。")
             } else {
-                None
+                format!(
+                    "未偵測到 {name} 瀏覽器資料目錄（已掃描：{}），請確認已安裝並至少開啟一次該瀏覽器，或切換其他瀏覽器。",
+                    scanned_dirs.join("、")
+                )
             }
-        })
-        .collect();
-    profiles.sort();
-    profiles
+        }
+        BrowserProbeError::NoCookiesDb { browser_dir } => format!(
+            "已找到 {name} 目錄（{browser_dir}），但其中尚未建立有效的 Cookie 資料庫；請確認已開啟 {name} 並登入網站後再同步。"
+        ),
+    }
 }
 
 #[cfg(any(desktop, test))]
@@ -546,11 +725,12 @@ fn is_permission_or_keychain_error(stderr: &str) -> bool {
         || lower.contains("keyring")
         || lower.contains("safe storage")
         || lower.contains("operation not permitted")
+        || lower.contains("permissiondenied")
         || lower.contains("permission")
         || lower.contains("failed to decrypt")
 }
 
-/// 依據 `yt-dlp` 實際回傳之錯誤訊息產生可對應排除步驟的繁體中文說明。
+/// 依據 `yt-dlp` 或 macOS 原生解密備援實際回傳之錯誤訊息產生可對應排除步驟的繁體中文說明。
 #[cfg(any(desktop, test))]
 fn format_browser_sync_error(browser: BrowserSource, stderr: &str) -> String {
     let name = browser.as_ytdlp_flag();
@@ -567,15 +747,18 @@ fn format_browser_sync_error(browser: BrowserSource, stderr: &str) -> String {
         );
     }
 
-    if lower.contains("operation not permitted") || lower.contains("permission") {
+    if lower.contains("operation not permitted")
+        || lower.contains("permissiondenied")
+        || lower.contains("permission")
+    {
         return format!(
-            "系統權限不足，無法讀取 {name} Cookie：請於 macOS「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權萬象流影後重試，或改用「Firefox」與 cookies.txt。"
+            "系統權限不足，無法讀取 {name} Cookie：請於 macOS「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權萬象流影並重啟 App 後重試，或改用「Firefox」與 cookies.txt。"
         );
     }
 
     if lower.contains("could not find") && lower.contains("cookies database") {
         return format!(
-            "找不到 {name} 的 Cookie 資料庫，請確認已安裝並登入該瀏覽器（若為多重設定檔，請先切換到主要設定檔）。"
+            "yt-dlp 無法從快照讀取 {name} Cookie 資料庫（若於 macOS，請檢查「完全磁碟取用權限」是否已授權萬象流影，或確認該設定檔已登入網站）。"
         );
     }
 
@@ -612,5 +795,12 @@ mod tests {
         assert!(is_permission_or_keychain_error(perm_err));
         let perm_msg = format_browser_sync_error(BrowserSource::Safari, perm_err);
         assert!(perm_msg.contains("完全磁碟取用權限"));
+
+        let probe_perm = BrowserProbeError::PermissionDenied {
+            path: "/Users/me/Library/Application Support/Google/Chrome/Default/Cookies".into(),
+        };
+        let probe_msg = format_probe_error(BrowserSource::Chrome, &probe_perm);
+        assert!(probe_msg.contains("完全磁碟取用權限"));
+        assert!(probe_msg.contains("Google/Chrome/Default/Cookies"));
     }
 }

@@ -299,6 +299,9 @@ pub struct AppSettings {
     pub skip_duplicates: bool,
     pub auth_cookie_mode: AuthCookieMode,
     pub browser_source: BrowserSource,
+    /// 使用者指定的瀏覽器設定檔完整路徑（空字串代表自動依最近使用順序探勘全部設定檔）。
+    #[serde(default)]
+    pub browser_profile: String,
     pub cookies_file_path: String,
     /// 已快取之瀏覽器 Cookie 筆數（取代舊版內建視窗工作階段計數）。
     #[serde(default)]
@@ -378,4 +381,16 @@ pub struct DetectedBrowserInfo {
     pub source: BrowserSource,
     pub detected: bool,
     pub profile_count: usize,
+}
+
+/// 探勘到的單一瀏覽器設定檔（Profile）詳細資訊，供前端顯示與指定同步目標。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfileInfo {
+    pub id: String,
+    pub display_name: String,
+    pub browser_channel: String,
+    pub profile_path: String,
+    pub cookies_db_path: String,
+    pub is_last_used: bool,
 }

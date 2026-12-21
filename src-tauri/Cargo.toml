@@ -22,7 +22,7 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-omnifetch-android = { path = "plugins/omnifetch-android" }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "http2", "json", "stream"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -35,6 +35,15 @@ dirs = "5"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-single-instance = "2"
+
+# 僅在 macOS 建置目標導入純 Rust 解密套件（用於 Chrome Safe Storage 原生備援解密，不影響其他平台體積）
+[target.'cfg(target_os = "macos")'.dependencies]
+aes = "0.8"
+cbc = "0.1"
+pbkdf2 = "0.12"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "s"

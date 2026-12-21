@@ -174,7 +174,10 @@ export function App() {
         loadedSettings.autoSyncBrowserCookies
       ) {
         void tauriApi
-          .syncBrowserCookies(loadedSettings.browserSource)
+          .syncBrowserCookies(
+            loadedSettings.browserSource,
+            loadedSettings.browserProfile || undefined
+          )
           .then((res) => {
             setSettings((prev) =>
               prev ? { ...prev, browserCookiesCount: res.cookieCount } : prev

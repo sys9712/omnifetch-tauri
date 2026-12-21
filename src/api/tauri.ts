@@ -7,6 +7,7 @@ import type {
   AppErrorCode,
   AppSettings,
   BrowserCookieSyncResult,
+  BrowserProfileInfo,
   BrowserSource,
   CookieDomainStats,
   DetectedBrowserInfo,
@@ -44,6 +45,7 @@ const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
   skipDuplicates: false,
   authCookieMode: 'none',
   browserSource: 'chrome',
+  browserProfile: '',
   cookiesFilePath: '',
   browserCookiesCount: 0,
   autoSyncBrowserCookies: true,
@@ -163,6 +165,14 @@ export const tauriApi = {
           { source: 'firefox', detected: true, profileCount: 1 },
         ]),
 
+  /** 列出指定瀏覽器於本機探勘到的所有有效設定檔（Profile）清單 */
+  listBrowserProfiles: (browser: BrowserSource): Promise<BrowserProfileInfo[]> =>
+    isTauriRuntime() ? invoke('list_browser_profiles', { browser }) : Promise.resolve([]),
+
+  /** 開啟 macOS 系統設定 → 隱私權與安全性 → 完全磁碟取用權限 */
+  openMacosPrivacySettings: (): Promise<void> =>
+    isTauriRuntime() ? invoke('open_macos_privacy_settings') : Promise.resolve(),
+
   /** 取得目前認證設定下各平臺有效 Cookie 筆數統計 */
   getCookieDomainStats: (): Promise<CookieDomainStats> =>
     isTauriRuntime() ? invoke('get_cookie_domain_stats') : Promise.resolve(EMPTY_COOKIE_STATS),
@@ -175,8 +185,11 @@ export const tauriApi = {
   analyzeCookiesFile: (path: string): Promise<CookieDomainStats> =>
     isTauriRuntime() ? invoke('analyze_cookies_file', { path }) : Promise.resolve(EMPTY_COOKIE_STATS),
 
-  syncBrowserCookies: (browser: BrowserSource): Promise<BrowserCookieSyncResult> =>
-    invoke('sync_browser_cookies', { browser }),
+  syncBrowserCookies: (
+    browser: BrowserSource,
+    profilePath?: string
+  ): Promise<BrowserCookieSyncResult> =>
+    invoke('sync_browser_cookies', { browser, profilePath: profilePath || null }),
 
   clearLoginCookies: (): Promise<void> =>
     isTauriRuntime() ? invoke('clear_login_cookies') : Promise.resolve(),

@@ -152,6 +152,8 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::detect_browsers,
+            commands::list_browser_profiles,
+            commands::open_macos_privacy_settings,
             commands::get_cookie_domain_stats,
             commands::scan_downloads_cookies_txt,
             commands::analyze_cookies_file,

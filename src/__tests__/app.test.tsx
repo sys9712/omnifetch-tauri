@@ -101,8 +101,80 @@ describe('OmniFetch App UI flows', () => {
     fireEvent.click(firefoxBtn);
 
     await waitFor(() => {
-      expect(syncMock).toHaveBeenCalledWith('firefox');
+      expect(syncMock).toHaveBeenCalledWith('firefox', undefined);
       expect(screen.getByText('Threads: 3')).toBeInTheDocument();
+    });
+  });
+
+  it('lists browser profiles, passes selected profilePath to syncBrowserCookies, and shows macOS privacy button on permission error', async () => {
+    vi.spyOn(tauriApi, 'checkEngineStatus').mockResolvedValue({
+      ready: true,
+      version: '2026.12.01',
+      hasFfmpeg: true,
+      error: null,
+    });
+    vi.spyOn(tauriApi, 'listBrowserProfiles').mockResolvedValue([
+      {
+        id: 'Default',
+        displayName: '個人',
+        browserChannel: 'Chrome',
+        profilePath: '/Users/me/Library/Application Support/Google/Chrome/Default',
+        cookiesDbPath: '/Users/me/Library/Application Support/Google/Chrome/Default/Network/Cookies',
+        isLastUsed: true,
+      },
+      {
+        id: 'Profile 1',
+        displayName: '工作',
+        browserChannel: 'Chrome Beta',
+        profilePath: '/Users/me/Library/Application Support/Google/Chrome Beta/Profile 1',
+        cookiesDbPath: '/Users/me/Library/Application Support/Google/Chrome Beta/Profile 1/Cookies',
+        isLastUsed: false,
+      },
+    ]);
+    const privacyMock = vi.spyOn(tauriApi, 'openMacosPrivacySettings').mockResolvedValue();
+    const syncMock = vi
+      .spyOn(tauriApi, 'syncBrowserCookies')
+      .mockRejectedValueOnce(new Error('系統權限不足：完全磁碟取用權限尚未授權'));
+
+    render(<App />);
+
+    const settingsBtns = await screen.findAllByRole('button', { name: /設定|Settings/ });
+    fireEvent.click(settingsBtns[0]);
+
+    const authSelect = await waitFor(() => {
+      const found = screen
+        .getAllByRole('combobox')
+        .find((el) => el.innerHTML.includes('browserSync'));
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    fireEvent.change(authSelect, { target: { value: 'browserSync' } });
+
+    const profileSelect = await screen.findByRole('combobox', {
+      name: /瀏覽器設定檔|Browser Profile/,
+    });
+    fireEvent.change(profileSelect, {
+      target: { value: '/Users/me/Library/Application Support/Google/Chrome Beta/Profile 1' },
+    });
+
+    const syncBtn = await screen.findByRole('button', {
+      name: /立即抽取同步 Cookie|Sync Browser Cookies Now/,
+    });
+    fireEvent.click(syncBtn);
+
+    await waitFor(() => {
+      expect(syncMock).toHaveBeenCalledWith(
+        'chrome',
+        '/Users/me/Library/Application Support/Google/Chrome Beta/Profile 1'
+      );
+    });
+
+    const privacyBtn = await screen.findByRole('button', {
+      name: /開啟 macOS 完全磁碟取用權限設定|Open macOS Full Disk Access Settings/,
+    });
+    fireEvent.click(privacyBtn);
+    await waitFor(() => {
+      expect(privacyMock).toHaveBeenCalledTimes(1);
     });
   });
 

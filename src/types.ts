@@ -144,6 +144,8 @@ export interface AppSettings {
   skipDuplicates: boolean;
   authCookieMode: AuthCookieMode;
   browserSource: BrowserSource;
+  /** 使用者指定之瀏覽器設定檔路徑（空字串代表自動依最近使用順序嘗試） */
+  browserProfile: string;
   cookiesFilePath: string;
   browserCookiesCount: number;
   autoSyncBrowserCookies: boolean;
@@ -199,6 +201,16 @@ export interface DetectedBrowserInfo {
   source: BrowserSource;
   detected: boolean;
   profileCount: number;
+}
+
+/** 探勘到的單一瀏覽器設定檔詳細資訊 */
+export interface BrowserProfileInfo {
+  id: string;
+  displayName: string;
+  browserChannel: string;
+  profilePath: string;
+  cookiesDbPath: string;
+  isLastUsed: boolean;
 }
 
 export interface EngineExceptionPayload {

@@ -31,6 +31,7 @@ import type {
   AppSettings,
   AudioFormat,
   AuthCookieMode,
+  BrowserProfileInfo,
   BrowserSource,
   CookieDomainStats,
   DetectedBrowserInfo,
@@ -98,6 +99,7 @@ export function SettingsPage({
   const [updatingEngine, setUpdatingEngine] = useState(false);
   const [syncingAuth, setSyncingAuth] = useState(false);
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
+  const [browserProfiles, setBrowserProfiles] = useState<BrowserProfileInfo[]>([]);
   const [cookieStats, setCookieStats] = useState<CookieDomainStats | null>(null);
   const [browserSyncError, setBrowserSyncError] = useState<string | null>(null);
   const [logPath, setLogPath] = useState('');
@@ -110,6 +112,29 @@ export function SettingsPage({
     }
     void tauriApi.getCookieDomainStats().then(setCookieStats).catch(() => {});
   }, [isDesktop, settings.authCookieMode, settings.cookiesFilePath]);
+
+  // 切換瀏覽器 Cookie 同步模式或變更來源瀏覽器時，重新探勘該瀏覽器所有可用設定檔
+  useEffect(() => {
+    if (!isDesktop || settings.authCookieMode !== 'browserSync') {
+      setBrowserProfiles([]);
+      return;
+    }
+    let cancelled = false;
+    void tauriApi
+      .listBrowserProfiles(settings.browserSource)
+      .then((list) => {
+        if (!cancelled) setBrowserProfiles(list);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setBrowserProfiles([]);
+          setBrowserSyncError(err instanceof Error ? err.message : String(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktop, settings.authCookieMode, settings.browserSource]);
 
   const patch = async (partial: Partial<AppSettings>) => {
     await onUpdateSettings({ ...settings, ...partial });
@@ -157,21 +182,23 @@ export function SettingsPage({
 
   const handleSyncBrowser = async (overrideBrowser?: BrowserSource) => {
     const targetBrowser = overrideBrowser ?? settings.browserSource;
+    const targetProfile = overrideBrowser ? undefined : settings.browserProfile || undefined;
     setSyncingAuth(true);
     setBrowserSyncError(null);
     try {
-      const res = await tauriApi.syncBrowserCookies(targetBrowser);
+      const res = await tauriApi.syncBrowserCookies(targetBrowser, targetProfile);
       setCookieStats(res.stats);
       await patch({
         authCookieMode: 'browserSync',
         browserSource: targetBrowser,
+        browserProfile: overrideBrowser ? '' : settings.browserProfile,
         browserCookiesCount: res.cookieCount,
       });
       onToast(`${res.cookieCount} Cookie(s) (${res.usedProfile})`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (overrideBrowser) {
-        await patch({ browserSource: overrideBrowser });
+        await patch({ browserSource: overrideBrowser, browserProfile: '' });
       }
       setBrowserSyncError(msg);
       onToast(msg);
@@ -451,7 +478,10 @@ export function SettingsPage({
                   value={settings.browserSource}
                   onChange={(e) => {
                     setBrowserSyncError(null);
-                    void patch({ browserSource: e.target.value as BrowserSource });
+                    void patch({
+                      browserSource: e.target.value as BrowserSource,
+                      browserProfile: '',
+                    });
                   }}
                   className="omni-control border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs"
                 >
@@ -480,6 +510,30 @@ export function SettingsPage({
                   })}
                 </select>
               </div>
+
+              {/* 瀏覽器多重設定檔（Profile）選擇器：讓使用者指定個人／工作或 Beta/Canary 設定檔 */}
+              {browserProfiles.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{t.settingsSelectBrowserProfile}</span>
+                  <select
+                    aria-label={t.settingsSelectBrowserProfile}
+                    value={settings.browserProfile}
+                    onChange={(e) => {
+                      setBrowserSyncError(null);
+                      void patch({ browserProfile: e.target.value });
+                    }}
+                    className="omni-control max-w-full border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs"
+                  >
+                    <option value="">{t.settingsProfileAuto}</option>
+                    {browserProfiles.map((p) => (
+                      <option key={p.profilePath} value={p.profilePath}>
+                        {p.browserChannel} · {p.displayName} ({p.id}
+                        {p.isLastUsed ? ` · ${t.settingsProfileLastUsed}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
 
               <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--omni-text-muted)]">
                 <input
@@ -541,21 +595,39 @@ export function SettingsPage({
                 </div>
               </div>
 
-              {/* macOS Keychain / 讀取錯誤診斷與 Firefox 一鍵備援 */}
+              {/* macOS 權限／鑰匙圈錯誤診斷、系統設定一鍵導引與 Firefox 備援 */}
               {browserSyncError ? (
                 <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200">
                   <p className="leading-relaxed">{browserSyncError}</p>
-                  {settings.browserSource !== 'firefox' ? (
-                    <button
-                      type="button"
-                      disabled={syncingAuth}
-                      onClick={() => void handleSyncBrowser('firefox')}
-                      className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      {t.settingsSwitchToFirefox}
-                    </button>
-                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    {/完全磁碟取用權限|Full Disk Access|permission|operation not permitted/i.test(
+                      browserSyncError
+                    ) ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void tauriApi
+                            .openMacosPrivacySettings()
+                            .catch((err) => onToast(err instanceof Error ? err.message : String(err)));
+                        }}
+                        className="omni-control inline-flex items-center gap-1.5 border border-amber-500/50 bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        <Shield className="h-3.5 w-3.5" />
+                        {t.settingsOpenMacosPrivacy}
+                      </button>
+                    ) : null}
+                    {settings.browserSource !== 'firefox' ? (
+                      <button
+                        type="button"
+                        disabled={syncingAuth}
+                        onClick={() => void handleSyncBrowser('firefox')}
+                        className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {t.settingsSwitchToFirefox}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
             </div>

@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::models::{
-    AppSettings, AuthCookieMode, BrowserSource, CookieDomainStats, DetectedBrowserInfo,
+    AppSettings, AuthCookieMode, BrowserProfileInfo, BrowserSource, CookieDomainStats,
+    DetectedBrowserInfo,
 };
 
 #[derive(Debug, Clone)]
@@ -229,13 +230,146 @@ pub fn clear_browser_sync_cookies(app_data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 探勘本機瀏覽器設定檔與 Cookie 資料庫時可能遭遇的明確錯誤分類。
+///
+/// 用途說明：將 macOS 隱私權限拒絕（TCC `EPERM`）、尚未安裝瀏覽器與資料夾無 Cookie 檔精確拆開，
+/// 避免一律誤報為「找不到 Cookie 資料庫」。
+///
+/// 設計思路：區分 `NotInstalled`、`PermissionDenied` 與 `NoCookiesDb`，供命令層產生可執行的引導訊息。
+///
+/// 使用方式：由 `probe_browser_profiles` 與 `probe_chromium_profiles` 回傳。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserProbeError {
+    NotInstalled { scanned_dirs: Vec<String> },
+    PermissionDenied { path: String },
+    NoCookiesDb { browser_dir: String },
+}
+
+/// 依據作業系統回傳指定瀏覽器所有可能的使用者資料根目錄（含 Beta / Canary / Dev 版本）。
+///
+/// 用途說明：讓設定檔探勘與瀏覽器偵測共用同一份跨平台路徑表，涵蓋非穩定版 Chrome 頻道。
+///
+/// 設計思路：每個項目包含 `(頻道顯示名稱, User Data 目錄路徑)`；Safari 與行動端回傳空清單。
+///
+/// 使用方式：傳入 `BrowserSource`，回傳依優先順序排列的候選目錄清單。
+pub fn candidate_browser_user_data_dirs(browser: BrowserSource) -> Vec<(&'static str, PathBuf)> {
+    #[cfg(not(desktop))]
+    {
+        let _ = browser;
+        return vec![];
+    }
+
+    #[cfg(desktop)]
+    {
+        let Some(home) = dirs::home_dir() else {
+            return vec![];
+        };
+
+        #[cfg(target_os = "macos")]
+        {
+            match browser {
+                BrowserSource::Chrome => vec![
+                    ("Chrome", home.join("Library/Application Support/Google/Chrome")),
+                    (
+                        "Chrome Beta",
+                        home.join("Library/Application Support/Google/Chrome Beta"),
+                    ),
+                    (
+                        "Chrome Canary",
+                        home.join("Library/Application Support/Google/Chrome Canary"),
+                    ),
+                    (
+                        "Chrome Dev",
+                        home.join("Library/Application Support/Google/Chrome Dev"),
+                    ),
+                ],
+                BrowserSource::Edge => vec![
+                    (
+                        "Edge",
+                        home.join("Library/Application Support/Microsoft Edge"),
+                    ),
+                    (
+                        "Edge Beta",
+                        home.join("Library/Application Support/Microsoft Edge Beta"),
+                    ),
+                ],
+                BrowserSource::Brave => vec![
+                    (
+                        "Brave",
+                        home.join("Library/Application Support/BraveSoftware/Brave-Browser"),
+                    ),
+                    (
+                        "Brave Beta",
+                        home.join("Library/Application Support/BraveSoftware/Brave-Browser-Beta"),
+                    ),
+                ],
+                BrowserSource::Chromium => {
+                    vec![("Chromium", home.join("Library/Application Support/Chromium"))]
+                }
+                _ => vec![],
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            match browser {
+                BrowserSource::Chrome => vec![
+                    ("Chrome", home.join(".config/google-chrome")),
+                    ("Chrome Beta", home.join(".config/google-chrome-beta")),
+                ],
+                BrowserSource::Edge => vec![
+                    ("Edge", home.join(".config/microsoft-edge")),
+                    ("Edge Beta", home.join(".config/microsoft-edge-beta")),
+                ],
+                BrowserSource::Brave => vec![
+                    ("Brave", home.join(".config/BraveSoftware/Brave-Browser")),
+                    (
+                        "Brave Beta",
+                        home.join(".config/BraveSoftware/Brave-Browser-Beta"),
+                    ),
+                ],
+                BrowserSource::Chromium => vec![
+                    ("Chromium", home.join(".config/chromium")),
+                    ("Chromium Snap", home.join("snap/chromium/common/chromium")),
+                ],
+                _ => vec![],
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+                return vec![];
+            };
+            let root = PathBuf::from(local);
+            match browser {
+                BrowserSource::Chrome => vec![
+                    ("Chrome", root.join("Google/Chrome/User Data")),
+                    ("Chrome Beta", root.join("Google/Chrome Beta/User Data")),
+                    ("Chrome SxS", root.join("Google/Chrome SxS/User Data")),
+                ],
+                BrowserSource::Edge => vec![
+                    ("Edge", root.join("Microsoft/Edge/User Data")),
+                    ("Edge Beta", root.join("Microsoft/Edge Beta/User Data")),
+                ],
+                BrowserSource::Brave => vec![(
+                    "Brave",
+                    root.join("BraveSoftware/Brave-Browser/User Data"),
+                )],
+                BrowserSource::Chromium => vec![("Chromium", root.join("Chromium/User Data"))],
+                _ => vec![],
+            }
+        }
+    }
+}
+
 /// 依據作業系統慣例掃描本機已安裝的主流瀏覽器與設定檔數量。
 ///
 /// 用途說明：讓設定頁的瀏覽器下拉選單只強調已安裝的瀏覽器，並於未安裝時協助排錯。
 ///
 /// 設計思路：
-/// 1. 分別針對 macOS / Linux / Windows 解析 Chrome、Edge、Firefox、Brave、Safari、Chromium 的設定檔目錄。
-/// 2. Firefox 掃描含 `cookies.sqlite` 的子資料夾數；Chromium 系瀏覽器計算 `Default` 與 `Profile *` 數。
+/// 1. 複用 `probe_browser_profiles` 的實際探勘邏輯，確保顯示的 Profile 數與可同步清單完全一致。
+/// 2. 在 macOS 下若因權限不足無法讀取目錄但資料夾存在，仍標記為已偵測。
 /// 3. 在行動裝置平台上固定回傳空偵測清單以避免不必要 I/O。
 ///
 /// 使用方式：直接呼叫即可，無須輸入參數，回傳固定順序的 `Vec<DetectedBrowserInfo>`。
@@ -262,7 +396,7 @@ pub fn detect_installed_browsers() -> Vec<DetectedBrowserInfo> {
         .collect()
 }
 
-/// 檢查單一瀏覽器於目前作業系統的設定檔目錄與 Profile 數量。
+/// 檢查單一瀏覽器於目前作業系統是否已安裝與對應設定檔數量。
 fn inspect_browser_installation(browser: BrowserSource) -> (bool, usize) {
     #[cfg(not(desktop))]
     {
@@ -272,14 +406,12 @@ fn inspect_browser_installation(browser: BrowserSource) -> (bool, usize) {
 
     #[cfg(desktop)]
     {
-        let Some(home) = dirs::home_dir() else {
-            return (false, 0);
-        };
-
-        // 步驟 1：針對 Safari（僅 macOS 支援）直接檢查專屬 BinaryCookies 與目錄權限路徑
         if matches!(browser, BrowserSource::Safari) {
             #[cfg(target_os = "macos")]
             {
+                let Some(home) = dirs::home_dir() else {
+                    return (false, 0);
+                };
                 let p1 = home.join("Library/Cookies/Cookies.binarycookies");
                 let p2 = home.join(
                     "Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies",
@@ -294,109 +426,703 @@ fn inspect_browser_installation(browser: BrowserSource) -> (bool, usize) {
             }
         }
 
-        // 步驟 2：針對 Firefox 掃描含 cookies.sqlite 的設定檔目錄數量
-        if matches!(browser, BrowserSource::Firefox) {
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            #[cfg(target_os = "macos")]
-            {
-                candidates.push(home.join("Library/Application Support/Firefox/Profiles"));
-            }
-            #[cfg(target_os = "linux")]
-            {
-                candidates.push(home.join(".mozilla/firefox"));
-                candidates.push(home.join("snap/firefox/common/.mozilla/firefox"));
-                candidates.push(home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"));
-            }
-            #[cfg(target_os = "windows")]
-            if let Some(roaming) = std::env::var_os("APPDATA") {
-                candidates.push(PathBuf::from(roaming).join("Mozilla/Firefox/Profiles"));
-            }
+        match probe_browser_profiles(browser) {
+            Ok(profiles) => (!profiles.is_empty(), profiles.len()),
+            Err(BrowserProbeError::PermissionDenied { .. })
+            | Err(BrowserProbeError::NoCookiesDb { .. }) => (true, 0),
+            Err(BrowserProbeError::NotInstalled { .. }) => (false, 0),
+        }
+    }
+}
 
-            let mut count = 0usize;
-            for dir in candidates {
-                if let Ok(entries) = fs::read_dir(dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() && path.join("cookies.sqlite").exists() {
-                            count += 1;
+/// 探勘指定瀏覽器所有包含有效 Cookie 資料庫的設定檔清單。
+///
+/// 用途說明：同時服務前端設定檔下拉選單與後端 `sync_browser_cookies` 同步流程。
+///
+/// 設計思路：
+/// 1. Chromium 系列（Chrome / Edge / Brave / Chromium）讀取 `Local State` 與所有子資料夾。
+/// 2. Firefox 掃描各平台慣例目錄下的 `cookies.sqlite`。
+/// 3. Safari（macOS）回傳預設 `Cookies.binarycookies` 路徑。
+///
+/// 使用方式：傳入 `BrowserSource`，成功回傳依優先順序排列的 `Vec<BrowserProfileInfo>`。
+pub fn probe_browser_profiles(
+    browser: BrowserSource,
+) -> Result<Vec<BrowserProfileInfo>, BrowserProbeError> {
+    #[cfg(not(desktop))]
+    {
+        let _ = browser;
+        return Err(BrowserProbeError::NotInstalled {
+            scanned_dirs: vec![],
+        });
+    }
+
+    #[cfg(desktop)]
+    match browser {
+        BrowserSource::Safari => probe_safari_profiles(),
+        BrowserSource::Firefox => probe_firefox_profiles(),
+        BrowserSource::Chrome
+        | BrowserSource::Edge
+        | BrowserSource::Brave
+        | BrowserSource::Chromium => probe_chromium_profiles(browser),
+    }
+}
+
+/// 探勘 macOS Safari 的預設 Cookie 資料庫位置。
+#[cfg(desktop)]
+fn probe_safari_profiles() -> Result<Vec<BrowserProfileInfo>, BrowserProbeError> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = dirs::home_dir() else {
+            return Err(BrowserProbeError::NotInstalled {
+                scanned_dirs: vec![],
+            });
+        };
+        let candidates = [
+            home.join("Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"),
+            home.join("Library/Cookies/Cookies.binarycookies"),
+        ];
+        for path in &candidates {
+            match fs::File::open(path) {
+                Ok(_) => {
+                    return Ok(vec![BrowserProfileInfo {
+                        id: "Default".into(),
+                        display_name: "Safari".into(),
+                        browser_channel: "Safari".into(),
+                        profile_path: path
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        cookies_db_path: path.to_string_lossy().into_owned(),
+                        is_last_used: true,
+                    }]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(BrowserProbeError::PermissionDenied {
+                        path: path.to_string_lossy().into_owned(),
+                    });
+                }
+                Err(_) => continue,
+            }
+        }
+        Err(BrowserProbeError::NotInstalled {
+            scanned_dirs: candidates
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(BrowserProbeError::NotInstalled {
+            scanned_dirs: vec![],
+        })
+    }
+}
+
+/// 探勘 Firefox 所有包含 `cookies.sqlite` 的設定檔目錄。
+#[cfg(desktop)]
+fn probe_firefox_profiles() -> Result<Vec<BrowserProfileInfo>, BrowserProbeError> {
+    let Some(home) = dirs::home_dir() else {
+        return Err(BrowserProbeError::NotInstalled {
+            scanned_dirs: vec![],
+        });
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(home.join("Library/Application Support/Firefox/Profiles"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        candidates.push(home.join(".mozilla/firefox"));
+        candidates.push(home.join("snap/firefox/common/.mozilla/firefox"));
+        candidates.push(home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        candidates.push(PathBuf::from(roaming).join("Mozilla/Firefox/Profiles"));
+    }
+
+    let mut profiles: Vec<BrowserProfileInfo> = Vec::new();
+    let mut existing_dirs: Vec<PathBuf> = Vec::new();
+
+    for dir in &candidates {
+        if !dir.exists() {
+            continue;
+        }
+        existing_dirs.push(dir.clone());
+        let entries = match fs::read_dir(dir) {
+            Ok(iter) => iter,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(BrowserProbeError::PermissionDenied {
+                    path: dir.to_string_lossy().into_owned(),
+                });
+            }
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let db_path = p.join("cookies.sqlite");
+            match fs::File::open(&db_path) {
+                Ok(_) => {
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    let is_default = id.to_lowercase().contains("default-release")
+                        || id.to_lowercase().ends_with(".default");
+                    profiles.push(BrowserProfileInfo {
+                        display_name: id.clone(),
+                        id,
+                        browser_channel: "Firefox".into(),
+                        profile_path: p.to_string_lossy().into_owned(),
+                        cookies_db_path: db_path.to_string_lossy().into_owned(),
+                        is_last_used: is_default,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(BrowserProbeError::PermissionDenied {
+                        path: db_path.to_string_lossy().into_owned(),
+                    });
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+
+    if !profiles.is_empty() {
+        profiles.sort_by(|a, b| b.is_last_used.cmp(&a.is_last_used).then_with(|| a.id.cmp(&b.id)));
+        return Ok(profiles);
+    }
+    if let Some(first_dir) = existing_dirs.first() {
+        return Err(BrowserProbeError::NoCookiesDb {
+            browser_dir: first_dir.to_string_lossy().into_owned(),
+        });
+    }
+    Err(BrowserProbeError::NotInstalled {
+        scanned_dirs: candidates
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+    })
+}
+
+/// 探勘所有 Chromium 系候選資料夾（包含 Beta / Canary / Dev）中的合法 Cookie 設定檔。
+#[cfg(desktop)]
+fn probe_chromium_profiles(
+    browser: BrowserSource,
+) -> Result<Vec<BrowserProfileInfo>, BrowserProbeError> {
+    let candidates = candidate_browser_user_data_dirs(browser);
+    let mut all_profiles: Vec<BrowserProfileInfo> = Vec::new();
+    let mut first_existing_dir: Option<String> = None;
+
+    for (channel, base_dir) in &candidates {
+        if !base_dir.exists() {
+            continue;
+        }
+        if first_existing_dir.is_none() {
+            first_existing_dir = Some(base_dir.to_string_lossy().into_owned());
+        }
+        match parse_local_state_profiles(base_dir, channel) {
+            Ok(mut found) => all_profiles.append(&mut found),
+            Err(BrowserProbeError::PermissionDenied { path }) => {
+                return Err(BrowserProbeError::PermissionDenied { path });
+            }
+            Err(_) => {}
+        }
+    }
+
+    if !all_profiles.is_empty() {
+        all_profiles.sort_by(|a, b| {
+            b.is_last_used
+                .cmp(&a.is_last_used)
+                .then_with(|| (a.id != "Default").cmp(&(b.id != "Default")))
+                .then_with(|| a.browser_channel.cmp(&b.browser_channel))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        return Ok(all_profiles);
+    }
+
+    if let Some(dir) = first_existing_dir {
+        return Err(BrowserProbeError::NoCookiesDb { browser_dir: dir });
+    }
+    Err(BrowserProbeError::NotInstalled {
+        scanned_dirs: candidates
+            .into_iter()
+            .map(|(_, p)| p.to_string_lossy().into_owned())
+            .collect(),
+    })
+}
+
+/// 解析單一 Chromium `User Data` 目錄的 `Local State` 與所有含 `Cookies` 的設定檔子資料夾。
+///
+/// 用途說明：準確辨識 `Default`、`Profile *` 與自訂名稱設定檔，並取得使用者顯示名稱與 `last_used` 標記。
+///
+/// 設計思路：
+/// 1. 若讀取 `Local State`、`read_dir` 或實際開啟 `Cookies` 時發生 `PermissionDenied`，立即向上回報 TCC 權限錯誤。
+/// 2. 優先採用 `<profile>/Network/Cookies`，其次才使用 `<profile>/Cookies`，明確忽略 `Safe Browsing Cookies`。
+///
+/// 使用方式：傳入 Chromium `User Data` 路徑與頻道名稱，回傳排序後之 `Vec<BrowserProfileInfo>`。
+pub fn parse_local_state_profiles(
+    base_dir: &Path,
+    channel: &str,
+) -> Result<Vec<BrowserProfileInfo>, BrowserProbeError> {
+    // 步驟 1：嘗試讀取 Local State JSON 以取得 last_used 與顯示名稱對照表
+    let mut last_used: Option<String> = None;
+    let mut display_names: BTreeMap<String, String> = BTreeMap::new();
+    let local_state_path = base_dir.join("Local State");
+    if local_state_path.exists() {
+        match fs::read_to_string(&local_state_path) {
+            Ok(raw) => {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    last_used = json
+                        .pointer("/profile/last_used")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    if let Some(info_cache) =
+                        json.pointer("/profile/info_cache").and_then(|v| v.as_object())
+                    {
+                        for (folder, meta) in info_cache {
+                            let label = meta
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(folder);
+                            display_names.insert(folder.clone(), label.to_string());
                         }
                     }
                 }
             }
-            return (count > 0, count);
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(BrowserProbeError::PermissionDenied {
+                    path: local_state_path.to_string_lossy().into_owned(),
+                });
+            }
+            Err(_) => {}
         }
+    }
 
-        // 步驟 3：針對 Chromium 核心瀏覽器統計 Default 與 Profile * 設定檔
-        let mut bases: Vec<PathBuf> = Vec::new();
-        #[cfg(target_os = "macos")]
-        {
-            match browser {
-                BrowserSource::Chrome => {
-                    bases.push(home.join("Library/Application Support/Google/Chrome"))
-                }
-                BrowserSource::Edge => {
-                    bases.push(home.join("Library/Application Support/Microsoft Edge"))
-                }
-                BrowserSource::Brave => {
-                    bases.push(home.join("Library/Application Support/BraveSoftware/Brave-Browser"))
-                }
-                BrowserSource::Chromium => {
-                    bases.push(home.join("Library/Application Support/Chromium"))
-                }
-                _ => {}
-            }
+    // 步驟 2：彙整所有候選設定檔資料夾（聯集 Default、Profile * 與 info_cache 鍵名）
+    let mut candidate_folders: BTreeSet<String> = BTreeSet::new();
+    for key in display_names.keys() {
+        candidate_folders.insert(key.clone());
+    }
+    let entries = match fs::read_dir(base_dir) {
+        Ok(iter) => iter,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(BrowserProbeError::PermissionDenied {
+                path: base_dir.to_string_lossy().into_owned(),
+            });
         }
-        #[cfg(target_os = "linux")]
-        {
-            match browser {
-                BrowserSource::Chrome => bases.push(home.join(".config/google-chrome")),
-                BrowserSource::Edge => bases.push(home.join(".config/microsoft-edge")),
-                BrowserSource::Brave => {
-                    bases.push(home.join(".config/BraveSoftware/Brave-Browser"))
-                }
-                BrowserSource::Chromium => {
-                    bases.push(home.join(".config/chromium"));
-                    bases.push(home.join("snap/chromium/common/chromium"));
-                }
-                _ => {}
-            }
+        Err(_) => {
+            return Err(BrowserProbeError::NoCookiesDb {
+                browser_dir: base_dir.to_string_lossy().into_owned(),
+            });
         }
-        #[cfg(target_os = "windows")]
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let root = PathBuf::from(local);
-            match browser {
-                BrowserSource::Chrome => bases.push(root.join("Google/Chrome/User Data")),
-                BrowserSource::Edge => bases.push(root.join("Microsoft/Edge/User Data")),
-                BrowserSource::Brave => {
-                    bases.push(root.join("BraveSoftware/Brave-Browser/User Data"))
-                }
-                BrowserSource::Chromium => bases.push(root.join("Chromium/User Data")),
-                _ => {}
-            }
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "Default" || name.starts_with("Profile ") {
+            candidate_folders.insert(name);
+        }
+    }
 
-        let mut profile_count = 0usize;
-        let mut dir_found = false;
-        for base in bases {
-            if !base.exists() {
+    // 步驟 3：逐一檢查真正的 Cookies 資料庫檔案（排除 Safe Browsing Cookies）並驗證讀取權限
+    let mut profiles: Vec<BrowserProfileInfo> = Vec::new();
+    for folder in candidate_folders {
+        let profile_dir = base_dir.join(&folder);
+        if !profile_dir.is_dir() {
+            continue;
+        }
+        let db_candidates = [
+            profile_dir.join("Network").join("Cookies"),
+            profile_dir.join("Cookies"),
+        ];
+        for db_path in db_candidates {
+            if !db_path.exists() || !db_path.is_file() {
                 continue;
             }
-            dir_found = true;
-            if let Ok(entries) = fs::read_dir(&base) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let p = entry.path();
-                    if p.is_dir()
-                        && (name == "Default" || name.starts_with("Profile "))
-                        && (p.join("Cookies").exists() || p.join("Network").join("Cookies").exists())
-                    {
-                        profile_count += 1;
-                    }
+            let file_name = db_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if !file_name.eq_ignore_ascii_case("Cookies") {
+                continue;
+            }
+            match fs::File::open(&db_path) {
+                Ok(_) => {
+                    let display_name = display_names
+                        .get(&folder)
+                        .cloned()
+                        .unwrap_or_else(|| folder.clone());
+                    let is_last = last_used.as_deref() == Some(folder.as_str());
+                    profiles.push(BrowserProfileInfo {
+                        id: folder.clone(),
+                        display_name,
+                        browser_channel: channel.to_string(),
+                        profile_path: profile_dir.to_string_lossy().into_owned(),
+                        cookies_db_path: db_path.to_string_lossy().into_owned(),
+                        is_last_used: is_last,
+                    });
+                    break;
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(BrowserProbeError::PermissionDenied {
+                        path: db_path.to_string_lossy().into_owned(),
+                    });
+                }
+                Err(_) => continue,
             }
         }
-        (dir_found || profile_count > 0, profile_count)
     }
+
+    profiles.sort_by(|a, b| {
+        b.is_last_used
+            .cmp(&a.is_last_used)
+            .then_with(|| (a.id != "Default").cmp(&(b.id != "Default")))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    if profiles.is_empty() {
+        return Err(BrowserProbeError::NoCookiesDb {
+            browser_dir: base_dir.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(profiles)
+}
+
+/// 將瀏覽器 Cookie SQLite 資料庫安全快照至暫存目錄（扁平化為 `<stage_dir>/Cookies`）。
+///
+/// 用途說明：避開 Chrome 執行時的 WAL 鎖檔衝突，並統一檔名結構以防止 `yt-dlp` 誤讀 `Safe Browsing Cookies`。
+///
+/// 設計思路：
+/// 1. 先驗證來源檔讀取權限，若遭 macOS TCC 拒絕直接回傳含 `PermissionDenied` 前綴之明確錯誤。
+/// 2. 優先使用 `rusqlite::backup::Backup` 產生一致性單檔快照（無需關閉 Chrome）。
+/// 3. 若來源受嚴格獨占鎖阻擋，退回直接複製主檔與 `-wal` / `-shm` 副檔至暫存目錄。
+///
+/// 使用方式：傳入來源 `Cookies`（或 `cookies.sqlite`）路徑與目標暫存資料夾，回傳快照檔路徑。
+pub fn stage_cookies_database(
+    cookies_db_path: &Path,
+    stage_dir: &Path,
+) -> Result<PathBuf, String> {
+    if let Err(e) = fs::File::open(cookies_db_path) {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            return Err(format!(
+                "PermissionDenied: Operation not permitted reading {}",
+                cookies_db_path.display()
+            ));
+        }
+        return Err(format!(
+            "Failed to open cookies database {}: {e}",
+            cookies_db_path.display()
+        ));
+    }
+
+    let _ = fs::remove_dir_all(stage_dir);
+    fs::create_dir_all(stage_dir).map_err(|e| e.to_string())?;
+
+    let target_name = cookies_db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Cookies");
+    let staged_path = stage_dir.join(target_name);
+
+    // 步驟 1：優先以 SQLite Online Backup API 取得一致性無鎖快照
+    let backup_result = (|| -> Result<(), rusqlite::Error> {
+        let src = rusqlite::Connection::open_with_flags(
+            cookies_db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        src.busy_timeout(std::time::Duration::from_millis(1500))?;
+        let mut dst = rusqlite::Connection::open(&staged_path)?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+        backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
+        Ok(())
+    })();
+
+    if backup_result.is_ok() && staged_path.exists() {
+        return Ok(staged_path);
+    }
+
+    // 步驟 2：備援方案——直接複製主資料庫與 WAL/SHM 附屬檔
+    let _ = fs::remove_file(&staged_path);
+    fs::copy(cookies_db_path, &staged_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!(
+                "PermissionDenied: Operation not permitted copying {}",
+                cookies_db_path.display()
+            )
+        } else {
+            format!("Failed to copy cookies database: {e}")
+        }
+    })?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", cookies_db_path.to_string_lossy()));
+        if sidecar.exists() {
+            let dst_sidecar = PathBuf::from(format!("{}{suffix}", staged_path.to_string_lossy()));
+            let _ = fs::copy(&sidecar, &dst_sidecar);
+        }
+    }
+    Ok(staged_path)
+}
+
+/// 將 Chromium 資料庫使用的 Windows epoch 微秒時間戳轉換為 Netscape Cookie Unix 秒數。
+///
+/// 用途說明：macOS 原生 Chrome 解密備援輸出 Netscape `cookies.txt` 時需要標準 Unix 秒數到期時間。
+///
+/// 設計思路：Chromium epoch 起始於 1601-01-01（距 1970-01-01 相差 11,644,473,600 秒）；
+/// Session cookie（值 `<= 0`）依規格輸出 `0`。
+///
+/// 使用方式：傳入 `expires_utc`（微秒），回傳 Unix 秒數。
+#[cfg(any(target_os = "macos", test))]
+fn chromium_epoch_to_unix_secs(expires_utc_micros: i64) -> i64 {
+    const WINDOWS_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+    if expires_utc_micros <= 0 {
+        return 0;
+    }
+    let secs = (expires_utc_micros / 1_000_000) - WINDOWS_TO_UNIX_EPOCH_SECS;
+    secs.max(0)
+}
+
+/// 格式化單筆 Netscape HTTP Cookie 文字行（支援 `#HttpOnly_` 前綴）。
+///
+/// 用途說明：統一標準化原生解密輸出格式，確保 `yt-dlp` 與 `analyze_netscape_cookies` 皆可正確讀取。
+#[cfg(any(target_os = "macos", test))]
+fn format_netscape_cookie_line(
+    domain: &str,
+    path: &str,
+    secure: bool,
+    http_only: bool,
+    expires_unix: i64,
+    name: &str,
+    value: &str,
+) -> String {
+    let prefix = if http_only { "#HttpOnly_" } else { "" };
+    let include_subdomains = if domain.starts_with('.') {
+        "TRUE"
+    } else {
+        "FALSE"
+    };
+    let secure_flag = if secure { "TRUE" } else { "FALSE" };
+    let safe_value = value.replace(['\r', '\n', '\t'], "");
+    format!(
+        "{prefix}{domain}\t{include_subdomains}\t{path}\t{secure_flag}\t{expires_unix}\t{name}\t{safe_value}\n"
+    )
+}
+
+/// 依 macOS Chrome / Chromium 瀏覽器頻道回傳可能的 Keychain `service` 與 `account` 查詢組合。
+#[cfg(target_os = "macos")]
+fn macos_keychain_candidates(browser: BrowserSource, channel: &str) -> Vec<(&'static str, &'static str)> {
+    match browser {
+        BrowserSource::Chrome => {
+            if channel.contains("Canary") {
+                vec![
+                    ("Chrome Canary Safe Storage", "Chrome Canary"),
+                    ("Chrome Safe Storage", "Chrome"),
+                ]
+            } else if channel.contains("Beta") {
+                vec![
+                    ("Chrome Beta Safe Storage", "Chrome Beta"),
+                    ("Chrome Safe Storage", "Chrome"),
+                ]
+            } else if channel.contains("Dev") {
+                vec![
+                    ("Chrome Dev Safe Storage", "Chrome Dev"),
+                    ("Chrome Safe Storage", "Chrome"),
+                ]
+            } else {
+                vec![("Chrome Safe Storage", "Chrome")]
+            }
+        }
+        BrowserSource::Edge => vec![("Microsoft Edge Safe Storage", "Microsoft Edge")],
+        BrowserSource::Brave => vec![("Brave Safe Storage", "Brave")],
+        BrowserSource::Chromium => vec![("Chromium Safe Storage", "Chromium")],
+        _ => vec![],
+    }
+}
+
+/// 透過 macOS 系統內建 `/usr/bin/security` 指令讀取瀏覽器 Safe Storage 金鑰密碼。
+#[cfg(target_os = "macos")]
+fn read_macos_keychain_password(browser: BrowserSource, channel: &str) -> Result<String, String> {
+    let mut last_err = String::new();
+    for (service, account) in macos_keychain_candidates(browser, channel) {
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-w", "-a", account, "-s", service])
+            .output()
+            .map_err(|e| format!("keychain security command failed: {e}"))?;
+        if out.status.success() {
+            let pw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !pw.is_empty() {
+                return Ok(pw);
+            }
+        } else {
+            last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        }
+
+        // 部分新版 Chrome 或自訂項目可能不含 -a account，補做僅以 -s service 查詢
+        let fallback = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-w", "-s", service])
+            .output()
+            .map_err(|e| format!("keychain security fallback failed: {e}"))?;
+        if fallback.status.success() {
+            let pw = String::from_utf8_lossy(&fallback.stdout).trim().to_string();
+            if !pw.is_empty() {
+                return Ok(pw);
+            }
+        } else if last_err.is_empty() {
+            last_err = String::from_utf8_lossy(&fallback.stderr).trim().to_string();
+        }
+    }
+    Err(format!(
+        "keychain access denied or missing Safe Storage password ({last_err})"
+    ))
+}
+
+/// 於 macOS 上使用純 Rust PBKDF2-SHA1 + AES-128-CBC 直接解密 Chromium SQLite Cookie 快照檔。
+///
+/// 用途說明：當 `yt-dlp --cookies-from-browser` 子程序受環境或路徑問題阻擋時作為原生備援。
+///
+/// 設計思路：
+/// 1. 讀取 macOS Keychain 的 Safe Storage 密碼並透過 PBKDF2-HMAC-SHA1（1003 次、salt `saltysalt`）衍生 16-byte 金鑰。
+/// 2. 讀取快照資料庫的 `meta.version` 與 `cookies` 資料表，針對 `v10`/`v11` 前綴執行 AES-128-CBC 解密。
+/// 3. 針對 Chromium DB version >= 24 自動剝除前 32-byte `SHA-256(host_key)` 驗證前綴，並輸出標準 Netscape Cookie 檔。
+///
+/// 使用方式：傳入瀏覽器類型、頻道名稱、快照 DB 路徑與目標輸出路徑，回傳成功寫入之有效 Cookie 筆數。
+#[cfg(target_os = "macos")]
+pub fn export_macos_chromium_cookies_native(
+    browser: BrowserSource,
+    channel: &str,
+    staged_db_path: &Path,
+    export_path: &Path,
+) -> Result<usize, String> {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use hmac::Hmac;
+    use sha1::Sha1;
+    use sha2::{Digest, Sha256};
+
+    type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+
+    // 步驟 1：自 macOS 鑰匙圈取得密碼並衍生 AES-128 金鑰
+    let password = read_macos_keychain_password(browser, channel)?;
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2::<Hmac<Sha1>>(password.as_bytes(), b"saltysalt", 1003, &mut key)
+        .map_err(|e| format!("failed to derive keychain key: {e}"))?;
+    let iv = [b' '; 16];
+
+    // 步驟 2：唯讀開啟已快照之 SQLite 資料庫並讀取 schema version
+    let conn = rusqlite::Connection::open_with_flags(
+        staged_db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("failed to open staged cookies DB: {e}"))?;
+
+    let db_version: i64 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'version'",
+            [],
+            |row| {
+                let raw: rusqlite::types::Value = row.get(0)?;
+                Ok(match raw {
+                    rusqlite::types::Value::Integer(n) => n,
+                    rusqlite::types::Value::Text(s) => s.trim().parse::<i64>().unwrap_or(0),
+                    _ => 0,
+                })
+            },
+        )
+        .unwrap_or(0);
+
+    // 步驟 3：逐列解密並組成標準 Netscape HTTP Cookie 格式文字
+    let mut stmt = conn
+        .prepare(
+            "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly FROM cookies",
+        )
+        .map_err(|e| format!("failed to query cookies table: {e}"))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)? != 0,
+                row.get::<_, i64>(7)? != 0,
+            ))
+        })
+        .map_err(|e| format!("failed to iterate cookies rows: {e}"))?;
+
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    let mut count = 0usize;
+
+    for row in rows.flatten() {
+        let (host_key, name, plain_value, encrypted_value, path, expires_utc, is_secure, is_httponly) =
+            row;
+        if host_key.trim().is_empty() || name.trim().is_empty() {
+            continue;
+        }
+
+        let resolved_value = if !plain_value.is_empty() {
+            plain_value
+        } else if encrypted_value.len() > 3
+            && (&encrypted_value[..3] == b"v10" || &encrypted_value[..3] == b"v11")
+        {
+            let mut buf = encrypted_value[3..].to_vec();
+            let Ok(decrypted) = Aes128CbcDec::new(&key.into(), &iv.into())
+                .decrypt_padded_mut::<Pkcs7>(&mut buf)
+            else {
+                continue;
+            };
+            // Chromium DB v24 起於解密明文最前方附加 32-byte SHA-256(host_key) 雜湊前綴
+            let value_bytes = if db_version >= 24 && decrypted.len() >= 32 {
+                let expected = Sha256::digest(host_key.as_bytes());
+                if &decrypted[..32] == expected.as_slice() {
+                    &decrypted[32..]
+                } else {
+                    decrypted
+                }
+            } else {
+                decrypted
+            };
+            let Ok(s) = std::str::from_utf8(value_bytes) else {
+                continue;
+            };
+            s.to_string()
+        } else {
+            continue;
+        };
+
+        let expires_unix = chromium_epoch_to_unix_secs(expires_utc);
+        out.push_str(&format_netscape_cookie_line(
+            &host_key,
+            &path,
+            is_secure,
+            is_httponly,
+            expires_unix,
+            &name,
+            &resolved_value,
+        ));
+        count += 1;
+    }
+
+    if count == 0 {
+        return Err("failed to decrypt any cookies from macOS Chrome database".into());
+    }
+
+    if let Some(parent) = export_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(export_path, out).map_err(|e| e.to_string())?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(export_path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(count)
 }
 
 /// 自動掃描系統下載資料夾或程式下載目錄中最新匯出的 `cookies.txt` 檔案。
@@ -519,5 +1245,108 @@ mod tests {
         let found = scan_downloads_cookies_txt(&dir.to_string_lossy());
         assert_eq!(found, Some(file.to_string_lossy().into_owned()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_local_state_profiles_and_prefers_last_used() {
+        let root =
+            std::env::temp_dir().join(format!("omnifetch_chrome_probe_{}", uuid::Uuid::new_v4()));
+        let def_dir = root.join("Default");
+        let work_dir = root.join("Profile 2");
+        let custom_dir = root.join("MyCustomProfile");
+        fs::create_dir_all(def_dir.join("Network")).unwrap();
+        fs::create_dir_all(&work_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        fs::write(def_dir.join("Network").join("Cookies"), b"sqlite-def").unwrap();
+        fs::write(def_dir.join("Safe Browsing Cookies"), b"ignore-me").unwrap();
+        fs::write(work_dir.join("Cookies"), b"sqlite-work").unwrap();
+        fs::write(custom_dir.join("Cookies"), b"sqlite-custom").unwrap();
+
+        let local_state = serde_json::json!({
+            "profile": {
+                "last_used": "Profile 2",
+                "info_cache": {
+                    "Default": { "name": "個人帳號" },
+                    "Profile 2": { "name": "工作帳號" },
+                    "MyCustomProfile": { "name": "自訂設定檔" }
+                }
+            }
+        });
+        fs::write(
+            root.join("Local State"),
+            serde_json::to_string(&local_state).unwrap(),
+        )
+        .unwrap();
+
+        let profiles = parse_local_state_profiles(&root, "Chrome").unwrap();
+        assert_eq!(profiles.len(), 3);
+        assert_eq!(profiles[0].id, "Profile 2");
+        assert_eq!(profiles[0].display_name, "工作帳號");
+        assert!(profiles[0].is_last_used);
+        assert_eq!(profiles[1].id, "Default");
+        assert!(profiles[1].cookies_db_path.ends_with("Network/Cookies"));
+        assert_eq!(profiles[2].id, "MyCustomProfile");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stages_locked_sqlite_cookies_db_cleanly() {
+        let root =
+            std::env::temp_dir().join(format!("omnifetch_stage_db_{}", uuid::Uuid::new_v4()));
+        let src_dir = root.join("src");
+        let stage_dir = root.join("stage");
+        fs::create_dir_all(&src_dir).unwrap();
+        let src_db = src_dir.join("Cookies");
+
+        // 建立 WAL 模式之模擬 Chrome Cookies SQLite 並保持開啟狀態模擬執行中鎖定
+        let src_conn = rusqlite::Connection::open(&src_db).unwrap();
+        src_conn
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT);
+                 INSERT INTO cookies VALUES ('.threads.com', 'sessionid', 'abc123');",
+            )
+            .unwrap();
+
+        let staged = stage_cookies_database(&src_db, &stage_dir).unwrap();
+        assert!(staged.exists());
+        assert_eq!(staged.file_name().and_then(|n| n.to_str()), Some("Cookies"));
+
+        let verify_conn = rusqlite::Connection::open(&staged).unwrap();
+        let val: String = verify_conn
+            .query_row(
+                "SELECT value FROM cookies WHERE name = 'sessionid'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(val, "abc123");
+
+        drop(verify_conn);
+        drop(src_conn);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn converts_chromium_epoch_and_formats_netscape_line() {
+        assert_eq!(chromium_epoch_to_unix_secs(0), 0);
+        // 13350000000000000 us -> 13350000000 - 11644473600 = 1705526400
+        assert_eq!(chromium_epoch_to_unix_secs(13_350_000_000_000_000), 1_705_526_400);
+
+        let line = format_netscape_cookie_line(
+            ".threads.com",
+            "/",
+            true,
+            true,
+            1_705_526_400,
+            "sessionid",
+            "val\twith\nnewline",
+        );
+        assert_eq!(
+            line,
+            "#HttpOnly_.threads.com\tTRUE\t/\tTRUE\t1705526400\tsessionid\tvalwithnewline\n"
+        );
     }
 }
