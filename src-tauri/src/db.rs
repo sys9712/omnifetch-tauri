@@ -54,6 +54,20 @@ impl AppDatabase {
         .map_err(|e| e.to_string())
     }
 
+/// 將舊版設定 JSON 中的 `inAppWebView` 認證模式平滑遷移至對應平台預設值。
+///
+/// 用途說明：移除內建登入視窗功能後，確保既有使用者升級時不會因反序列化失敗而遺失設定。
+/// 設計思路：桌面端自動切換為 `browserSync` 以便改用本機瀏覽器 Cookie；行動端則退回 `none`。
+/// 使用方式：於 `load_settings` 反序列化 `AppSettings` 前先行呼叫轉換。
+fn migrate_legacy_settings_json(raw_json: &str) -> String {
+    let replacement = if cfg!(desktop) {
+        "\"browserSync\""
+    } else {
+        "\"none\""
+    };
+    raw_json.replace("\"inAppWebView\"", replacement)
+}
+
     pub fn load_settings(&self, default_download_dir: &str) -> Result<Option<AppSettings>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let raw: Option<String> = conn
@@ -67,7 +81,11 @@ impl AppDatabase {
 
         match raw {
             Some(json) => {
-                let mut parsed: AppSettings = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                // 步驟 1：遷移舊版已移除的認證列舉值，避免新版 serde 解析失敗
+                let migrated_json = Self::migrate_legacy_settings_json(&json);
+                // 步驟 2：反序列化並補齊空下載資料夾預設路徑
+                let mut parsed: AppSettings =
+                    serde_json::from_str(&migrated_json).map_err(|e| e.to_string())?;
                 if parsed.download_dir.trim().is_empty() {
                     parsed.download_dir = default_download_dir.to_string();
                 }
@@ -126,13 +144,22 @@ impl AppDatabase {
         Ok(())
     }
 
-    pub fn clear_completed_history(&self, ids: &[String]) -> Result<(), String> {
+    /// 依任務 ID 清單批次自 SQLite 移除紀錄（同時支援歷史清除與佇列異常項目清理）。
+    ///
+    /// 用途說明：供 `clear_completed_history` 與佇列異常項目清除共用。
+    /// 設計思路：逐筆刪除指定主鍵，避免超出 SQLite 單次參數數量上限。
+    /// 使用方式：傳入經佇列鎖篩選後的任務 ID 陣列，失敗時回傳錯誤字串。
+    pub fn delete_tasks_by_ids(&self, ids: &[String]) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         for id in ids {
             conn.execute("DELETE FROM download_tasks WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    pub fn clear_completed_history(&self, ids: &[String]) -> Result<(), String> {
+        self.delete_tasks_by_ids(ids)
     }
 
     pub fn record_archive(&self, media_key: &str, title: &str, ts: i64) -> Result<(), String> {
@@ -165,8 +192,8 @@ impl AppDatabase {
 mod tests {
     use super::*;
     use crate::models::{
-        AudioFormat, AudioStrategy, DownloadMode, DownloadRequest, DownloadStatus,
-        FilenameTemplate, FolderOrgMode, VideoContainer,
+        AudioFormat, AudioStrategy, AuthCookieMode, DownloadMode, DownloadRequest,
+        DownloadStatus, FilenameTemplate, FolderOrgMode, VideoContainer,
     };
 
     #[test]
@@ -225,5 +252,55 @@ mod tests {
         let loaded = db.load_tasks().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "t1");
+    }
+
+    #[test]
+    fn migrates_legacy_in_app_webview_settings() {
+        let db = AppDatabase::in_memory().unwrap();
+        let legacy_json = serde_json::json!({
+            "downloadDir": "",
+            "maxConcurrentDownloads": 2,
+            "concurrentFragments": 4,
+            "rateLimit": "",
+            "defaultVideoContainer": "mp4",
+            "defaultAudioFormat": "mp3",
+            "filenameTemplate": "title",
+            "folderOrgMode": "flat",
+            "skipDuplicates": false,
+            "authCookieMode": "inAppWebView",
+            "browserSource": "chrome",
+            "cookiesFilePath": "",
+            "sessionCookiesCount": 12,
+            "proxyUrl": "",
+            "guiStyle": "proBlue",
+            "themeMode": "system",
+            "localeCode": null,
+            "enableNotifications": true,
+            "minimizeToTray": true,
+            "clipboardAutoDetect": true,
+            "autoCheckEngineUpdate": true,
+            "debugMode": false
+        })
+        .to_string();
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('app_settings_v2', ?1)",
+                params![legacy_json],
+            )
+            .unwrap();
+        }
+
+        let loaded = db.load_settings("/tmp/OmniFetch").unwrap().unwrap();
+        assert_eq!(loaded.download_dir, "/tmp/OmniFetch");
+        if cfg!(desktop) {
+            assert_eq!(loaded.auth_cookie_mode, AuthCookieMode::BrowserSync);
+        } else {
+            assert_eq!(loaded.auth_cookie_mode, AuthCookieMode::None);
+        }
+        assert!(loaded.auto_sync_browser_cookies);
+        assert!(!loaded.auto_open_folder_on_complete);
+        assert_eq!(loaded.preferred_audio_bitrate_kbps, 192);
     }
 }

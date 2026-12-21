@@ -3,9 +3,15 @@ export type AudioStrategy = 'originalStream' | 'transcode';
 export type VideoContainer = 'mp4' | 'mkv' | 'webm';
 export type AudioFormat = 'mp3' | 'm4a' | 'flac' | 'opus' | 'wav';
 export type FilenameTemplate = 'title' | 'uploaderTitle' | 'titleResolution' | 'titleId';
-export type GuiStyle = 'proBlue' | 'emerald' | 'amberStudio' | 'auroraViolet' | 'monochrome';
+export type GuiStyle =
+  | 'proBlue'
+  | 'emerald'
+  | 'amberStudio'
+  | 'auroraViolet'
+  | 'monochrome'
+  | 'roseCrimson';
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type AuthCookieMode = 'none' | 'browserSync' | 'inAppWebView' | 'cookiesFile';
+export type AuthCookieMode = 'none' | 'browserSync' | 'cookiesFile';
 export type BrowserSource = 'chrome' | 'edge' | 'firefox' | 'brave' | 'safari' | 'chromium';
 export type FolderOrgMode = 'flat' | 'byPlatform' | 'byPlatformAndUploader';
 export type SponsorBlockCategory = 'sponsor' | 'intro' | 'outro' | 'selfPromo' | 'interaction';
@@ -139,7 +145,13 @@ export interface AppSettings {
   authCookieMode: AuthCookieMode;
   browserSource: BrowserSource;
   cookiesFilePath: string;
-  sessionCookiesCount: number;
+  browserCookiesCount: number;
+  autoSyncBrowserCookies: boolean;
+  autoOpenFolderOnComplete: boolean;
+  preferredDownloadMode: DownloadMode;
+  preferredAudioStrategy: AudioStrategy;
+  preferredAudioBitrateKbps: number;
+  preferredH264Only: boolean;
   proxyUrl: string;
   guiStyle: GuiStyle;
   themeMode: ThemeMode;
@@ -164,9 +176,29 @@ export interface EngineUpdateResult {
   message: string;
 }
 
-export interface LoginSessionSyncResult {
+/** 各影音社群平臺的有效 Cookie 筆數分佈統計 */
+export interface CookieDomainStats {
+  total: number;
+  threads: number;
+  instagram: number;
+  youtube: number;
+  xTwitter: number;
+  bilibili: number;
+}
+
+/** 本機瀏覽器 Cookie 同步結果 */
+export interface BrowserCookieSyncResult {
   cookieCount: number;
   sessionFilePath: string;
+  usedProfile: string;
+  stats: CookieDomainStats;
+}
+
+/** 本機已安裝瀏覽器與設定檔數量偵測資訊 */
+export interface DetectedBrowserInfo {
+  source: BrowserSource;
+  detected: boolean;
+  profileCount: number;
 }
 
 export interface EngineExceptionPayload {

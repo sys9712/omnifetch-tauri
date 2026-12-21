@@ -6,19 +6,30 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import type {
   AppErrorCode,
   AppSettings,
+  BrowserCookieSyncResult,
   BrowserSource,
+  CookieDomainStats,
+  DetectedBrowserInfo,
   DownloadRequest,
   DownloadTask,
   EngineExceptionPayload,
   EngineStatus,
   EngineUpdateResult,
-  LoginSessionSyncResult,
   MediaInfo,
 } from '../types';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
+
+const EMPTY_COOKIE_STATS: CookieDomainStats = {
+  total: 0,
+  threads: 0,
+  instagram: 0,
+  youtube: 0,
+  xTwitter: 0,
+  bilibili: 0,
+};
 
 const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
   downloadDir: '~/Downloads/OmniFetch',
@@ -34,7 +45,13 @@ const DEFAULT_FALLBACK_SETTINGS: AppSettings = {
   authCookieMode: 'none',
   browserSource: 'chrome',
   cookiesFilePath: '',
-  sessionCookiesCount: 0,
+  browserCookiesCount: 0,
+  autoSyncBrowserCookies: true,
+  autoOpenFolderOnComplete: false,
+  preferredDownloadMode: 'video',
+  preferredAudioStrategy: 'transcode',
+  preferredAudioBitrateKbps: 192,
+  preferredH264Only: false,
   proxyUrl: '',
   guiStyle: 'proBlue',
   themeMode: 'system',
@@ -95,19 +112,38 @@ export const tauriApi = {
   clearHistory: (): Promise<void> =>
     isTauriRuntime() ? invoke('clear_history') : Promise.resolve(),
 
+  /** 清除佇列頁面的失敗與已取消項目（保留歷史已完成紀錄） */
+  clearFinishedQueue: (): Promise<void> =>
+    isTauriRuntime() ? invoke('clear_finished_queue') : Promise.resolve(),
+
   getSettings: (): Promise<AppSettings> =>
     isTauriRuntime() ? invoke('get_settings') : Promise.resolve(DEFAULT_FALLBACK_SETTINGS),
 
   saveSettings: (settings: AppSettings): Promise<AppSettings> =>
     isTauriRuntime() ? invoke('save_settings', { settings }) : Promise.resolve(settings),
 
-  openLoginWindow: (loginUrl: string): Promise<LoginSessionSyncResult | null> =>
-    isTauriRuntime() ? invoke('open_login_window', { loginUrl }) : Promise.resolve(null),
+  /** 偵測本機已安裝瀏覽器與設定檔數量 */
+  detectBrowsers: (): Promise<DetectedBrowserInfo[]> =>
+    isTauriRuntime()
+      ? invoke('detect_browsers')
+      : Promise.resolve([
+          { source: 'chrome', detected: true, profileCount: 1 },
+          { source: 'firefox', detected: true, profileCount: 1 },
+        ]),
 
-  syncLoginWindowCookies: (loginUrl: string): Promise<LoginSessionSyncResult> =>
-    invoke('sync_login_window_cookies', { loginUrl }),
+  /** 取得目前認證設定下各平臺有效 Cookie 筆數統計 */
+  getCookieDomainStats: (): Promise<CookieDomainStats> =>
+    isTauriRuntime() ? invoke('get_cookie_domain_stats') : Promise.resolve(EMPTY_COOKIE_STATS),
 
-  syncBrowserCookies: (browser: BrowserSource): Promise<LoginSessionSyncResult> =>
+  /** 自動掃描 Downloads 資料夾尋找最新的 cookies.txt 路徑 */
+  scanDownloadsCookiesTxt: (): Promise<string | null> =>
+    isTauriRuntime() ? invoke('scan_downloads_cookies_txt') : Promise.resolve(null),
+
+  /** 解析指定路徑的 cookies.txt 檔案並回傳各平臺分佈統計 */
+  analyzeCookiesFile: (path: string): Promise<CookieDomainStats> =>
+    isTauriRuntime() ? invoke('analyze_cookies_file', { path }) : Promise.resolve(EMPTY_COOKIE_STATS),
+
+  syncBrowserCookies: (browser: BrowserSource): Promise<BrowserCookieSyncResult> =>
     invoke('sync_browser_cookies', { browser }),
 
   clearLoginCookies: (): Promise<void> =>
@@ -194,6 +230,28 @@ export const tauriApi = {
     if (!isTauriRuntime()) return Promise.resolve(() => {});
     return listen<{ url?: string }>('sharedUrl', (e) => {
       if (e.payload?.url) cb(e.payload.url);
+    });
+  },
+
+  /** 監聽系統匣右鍵「貼上連結並立即下載」觸發事件 */
+  onTrayQuickDownload: (cb: () => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) return Promise.resolve(() => {});
+    return listen('tray-quick-download', () => cb());
+  },
+
+  /** 監聽所有佇列任務完成事件（供自動開啟下載資料夾使用） */
+  onAllDownloadsCompleted: (cb: () => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) return Promise.resolve(() => {});
+    return listen('all-downloads-completed', () => cb());
+  },
+
+  /** 監聽 Tauri 原生檔案拖放事件（用於視窗拖放匯入 cookies.txt） */
+  onDragDropFiles: (cb: (paths: string[]) => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) return Promise.resolve(() => {});
+    return listen<{ paths?: string[] }>('tauri://drag-drop', (e) => {
+      if (Array.isArray(e.payload?.paths) && e.payload.paths.length > 0) {
+        cb(e.payload.paths);
+      }
     });
   },
 

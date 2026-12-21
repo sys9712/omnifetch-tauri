@@ -4,13 +4,9 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.util.Log
-import android.webkit.CookieManager
-import androidx.activity.result.ActivityResult
 import androidx.core.app.NotificationCompat
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -25,7 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.io.File
 
 @InvokeArg
 class FetchMetadataArgs {
@@ -45,12 +40,6 @@ class StartDownloadArgs {
 @InvokeArg
 class CancelDownloadArgs {
     var taskId: String = ""
-}
-
-@InvokeArg
-class OpenLoginWebViewArgs {
-    var url: String = "https://www.threads.com/login"
-    var domains: List<String> = emptyList()
 }
 
 @InvokeArg
@@ -211,48 +200,6 @@ class OmniFetchAndroidPlugin(private val activity: Activity) : Plugin(activity) 
                 Log.e("OmniFetchPlugin", "updateEngine failed", e)
                 invoke.reject(e.message ?: e.toString())
             }
-        }
-    }
-
-    @Command
-    fun openLoginWebView(invoke: Invoke) {
-        val args = invoke.parseArgs(OpenLoginWebViewArgs::class.java)
-        val intent = Intent(activity, LoginWebViewActivity::class.java).apply {
-            putExtra(LoginWebViewActivity.EXTRA_URL, args.url)
-            putStringArrayListExtra(
-                LoginWebViewActivity.EXTRA_DOMAINS,
-                ArrayList(args.domains)
-            )
-        }
-        startActivityForResult(invoke, intent, "onLoginWebViewResult")
-    }
-
-    @ActivityCallback
-    private fun onLoginWebViewResult(invoke: Invoke, result: ActivityResult) {
-        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-            invoke.reject("Login canceled")
-            return
-        }
-        val data = result.data!!
-        val count = data.getIntExtra(LoginWebViewActivity.RESULT_COOKIE_COUNT, 0)
-        val path = data.getStringExtra(LoginWebViewActivity.RESULT_SESSION_PATH) ?: ""
-        invoke.resolve(JSObject().apply {
-            put("cookieCount", count)
-            put("sessionFilePath", path)
-        })
-    }
-
-    @Command
-    fun clearWebViewCookies(invoke: Invoke) {
-        try {
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies(null)
-            cookieManager.flush()
-            val file = File(activity.filesDir, "auth/session_cookies.txt")
-            if (file.exists()) file.delete()
-            invoke.resolve(JSObject().apply { put("ok", true) })
-        } catch (e: Throwable) {
-            invoke.reject(e.message ?: e.toString())
         }
     }
 

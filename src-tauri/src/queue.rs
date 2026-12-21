@@ -257,6 +257,28 @@ impl DownloadQueueManager {
         self.emit_tasks(app);
     }
 
+    /// 清除佇列分頁中已失敗或已取消的任務項目，同時保留所有已完成歷史紀錄。
+    ///
+    /// 用途說明：由於 QueuePage 僅呈現非 `Completed` 的任務，此功能讓使用者可一鍵清掉錯誤殘留項目。
+    /// 設計思路：僅篩選 `Failed` 與 `Canceled` 狀態刪除，絕不影響 HistoryPage 所顯示的完成紀錄。
+    /// 使用方式：由 `clear_finished_queue` Tauri 指令呼叫並自動廣播更新至前端。
+    pub fn clear_finished_queue<R: Runtime>(&self, app: &AppHandle<R>) {
+        let mut removed_ids = Vec::new();
+        if let Ok(mut g) = self.state.lock() {
+            g.tasks.retain(|t| {
+                let remove = matches!(t.status, DownloadStatus::Failed | DownloadStatus::Canceled);
+                if remove {
+                    removed_ids.push(t.id.clone());
+                }
+                !remove
+            });
+        }
+        if !removed_ids.is_empty() {
+            let _ = self.db.delete_tasks_by_ids(&removed_ids);
+            self.emit_tasks(app);
+        }
+    }
+
     pub fn schedule_next<R: Runtime>(&self, app: &AppHandle<R>) {
         let to_start: Vec<DownloadTask> = {
             let Ok(mut g) = self.state.lock() else {
@@ -627,6 +649,27 @@ impl DownloadQueueManager {
         }
         self.emit_tasks(app);
         self.schedule_next(app);
+
+        // 若排程下一批後已無任何進行中或排隊中的任務，發送全域事件供自動開啟下載資料夾使用
+        let all_idle = self
+            .state
+            .lock()
+            .map(|g| {
+                g.running_ids.is_empty()
+                    && !g.tasks.iter().any(|t| {
+                        matches!(
+                            t.status,
+                            DownloadStatus::Queued
+                                | DownloadStatus::Fetching
+                                | DownloadStatus::Downloading
+                                | DownloadStatus::PostProcessing
+                        )
+                    })
+            })
+            .unwrap_or(false);
+        if all_idle {
+            let _ = app.emit("all-downloads-completed", ());
+        }
     }
 
     fn finish_failed<R: Runtime>(

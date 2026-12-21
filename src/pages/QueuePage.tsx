@@ -46,8 +46,24 @@ export function QueuePage({ tasks }: QueuePageProps) {
     );
   }
 
+  const hasRemovable = activeTasks.some(
+    (item) => item.status === 'failed' || item.status === 'canceled'
+  );
+
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-3">
+      {hasRemovable ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => void tauriApi.clearFinishedQueue()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface)] px-3 py-1.5 text-xs font-semibold text-red-500 hover:bg-red-500/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {t.clearFinishedQueue}
+          </button>
+        </div>
+      ) : null}
       {activeTasks.map((task) => {
         const pct = Math.round(task.progress * 100);
         const showLog = !!expandedLogIds[task.id];

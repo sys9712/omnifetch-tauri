@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, History, ListVideo, Settings } from 'lucide-react';
 import appIconUrl from '../assets/app_icon.png';
 import { tauriApi } from './api/tauri';
@@ -35,6 +35,9 @@ export function App() {
   const [draggingOver, setDraggingOver] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  const settingsRef = useRef<AppSettings | null>(null);
+  settingsRef.current = settings;
+
   const dict = useMemo(
     () => getDictionary(settings?.localeCode ?? null),
     [settings?.localeCode]
@@ -44,7 +47,7 @@ export function App() {
   useEffect(() => {
     const guiStyle = settings?.guiStyle ?? 'proBlue';
     const themeMode = settings?.themeMode ?? 'system';
-    const token = GUI_STYLE_TOKENS[guiStyle];
+    const token = GUI_STYLE_TOKENS[guiStyle] ?? GUI_STYLE_TOKENS.proBlue;
     const dark = resolveIsDark(themeMode);
 
     const root = document.documentElement;
@@ -62,10 +65,7 @@ export function App() {
       '--omni-primary-end',
       dark ? token.primaryEndDark : token.primaryEndLight
     );
-    root.style.setProperty(
-      '--omni-on-primary',
-      dark ? '#0F172A' : '#FFFFFF'
-    );
+    root.style.setProperty('--omni-on-primary', dark ? '#0F172A' : '#FFFFFF');
     root.style.setProperty(
       '--omni-primary-container',
       dark ? token.primaryContainerDark : token.primaryContainerLight
@@ -90,6 +90,11 @@ export function App() {
     return () => clearTimeout(timer);
   }, [toastMsg]);
 
+  const handleSaveSettings = useCallback(async (next: AppSettings) => {
+    const saved = await tauriApi.saveSettings(next);
+    setSettings(saved);
+  }, []);
+
   const bootstrapEngine = useCallback(async (autoUpdateFlag: boolean) => {
     setEngineLoading(true);
     setEngineError(null);
@@ -98,9 +103,12 @@ export function App() {
       if (!status.ready) {
         status = await tauriApi.setupEngine();
       } else if (autoUpdateFlag) {
-        void tauriApi.updateEngine(status.version).then((upd) => {
-          if (upd.version) setEngineVersion(upd.version);
-        }).catch(() => {});
+        void tauriApi
+          .updateEngine(status.version)
+          .then((upd) => {
+            if (upd.version) setEngineVersion(upd.version);
+          })
+          .catch(() => {});
       }
       setEngineVersion(status.version);
       setEngineReady(status.ready);
@@ -115,10 +123,37 @@ export function App() {
     }
   }, []);
 
+  /**
+   * 處理從視窗拖放進來的 cookies.txt 檔案路徑：
+   * 驗證 Netscape HTTP Cookie 格式有效後，自動套用至設定並顯示各站筆數統計提示。
+   */
+  const handleDroppedCookiePath = useCallback(
+    async (filePath: string) => {
+      const current = settingsRef.current;
+      if (!current) return;
+      const d = getDictionary(current.localeCode ?? null);
+      try {
+        const stats = await tauriApi.analyzeCookiesFile(filePath);
+        await handleSaveSettings({
+          ...current,
+          authCookieMode: 'cookiesFile',
+          cookiesFilePath: filePath,
+        });
+        showToast(`${d.settingsCookiesFileApplied} (${stats.total})`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [handleSaveSettings, showToast]
+  );
+
   useEffect(() => {
     let unlistenTasks: (() => void) | undefined;
     let unlistenShared: (() => void) | undefined;
     let unlistenPlugin: (() => void) | undefined;
+    let unlistenTrayQuick: (() => void) | undefined;
+    let unlistenAllDone: (() => void) | undefined;
+    let unlistenDragDrop: (() => void) | undefined;
 
     (async () => {
       const [loadedSettings, initialTasks, desktopFlag] = await Promise.all([
@@ -132,11 +167,90 @@ export function App() {
 
       await bootstrapEngine(loadedSettings.autoCheckEngineUpdate);
 
+      // 啟動背景靜默瀏覽器 Cookie 同步（僅桌面版且啟用自動同步時執行）
+      if (
+        desktopFlag &&
+        loadedSettings.authCookieMode === 'browserSync' &&
+        loadedSettings.autoSyncBrowserCookies
+      ) {
+        void tauriApi
+          .syncBrowserCookies(loadedSettings.browserSource)
+          .then((res) => {
+            setSettings((prev) =>
+              prev ? { ...prev, browserCookiesCount: res.cookieCount } : prev
+            );
+          })
+          .catch(() => {
+            // 啟動背景靜默更新失敗時保持靜默，避免未開啟瀏覽器或首次啟動干擾操作
+          });
+      }
+
       unlistenTasks = await tauriApi.onTasksUpdated(setTasks);
       unlistenShared = await tauriApi.onSharedUrl((url) => {
         setActiveTab('discover');
         setPendingUrl(url);
       });
+
+      // 系統匣右鍵「貼上連結並立即下載」：免開視窗直接將剪貼簿網址排入佇列
+      unlistenTrayQuick = await tauriApi.onTrayQuickDownload(async () => {
+        const current = settingsRef.current;
+        if (!current) return;
+        const text = await tauriApi.readClipboardText();
+        const url = extractUniqueHttpUrls(text)[0];
+        if (!url) {
+          const d = getDictionary(current.localeCode ?? null);
+          showToast(d.errors.invalidUrl);
+          return;
+        }
+        await tauriApi.enqueueDownloads([
+          {
+            url,
+            title: url,
+            thumbnailUrl: null,
+            mode: current.preferredDownloadMode,
+            outputDir: current.downloadDir,
+            formatId: null,
+            audioFormatId: null,
+            audioStrategy: current.preferredAudioStrategy,
+            audioBitrateKbps: current.preferredAudioBitrateKbps,
+            videoContainer: current.defaultVideoContainer,
+            audioFormat: current.defaultAudioFormat,
+            embedThumbnail: true,
+            embedMetadata: true,
+            subtitleLangs: [],
+            embedSubtitles: false,
+            clipStart: null,
+            clipEnd: null,
+            filenameTemplate: current.filenameTemplate,
+            folderOrgMode: current.folderOrgMode,
+            concurrentFragments: current.concurrentFragments,
+            rateLimit: current.rateLimit.trim() || null,
+            skipDuplicates: current.skipDuplicates,
+            sponsorBlockCategories: [],
+            splitChapters: false,
+            cookiesFile: null,
+            cookiesFromBrowser: null,
+            proxyUrl: null,
+          },
+        ]);
+      });
+
+      // 佇列全部完成事件：若使用者啟用自動開啟資料夾選項，於背景自動呼喚系統檔案總管
+      unlistenAllDone = await tauriApi.onAllDownloadsCompleted(() => {
+        const current = settingsRef.current;
+        if (current?.autoOpenFolderOnComplete && current.downloadDir) {
+          void tauriApi.openLocalPath(current.downloadDir);
+        }
+      });
+
+      // 視窗拖放 cookies.txt 檔偵測
+      unlistenDragDrop = await tauriApi.onDragDropFiles((paths) => {
+        const txtPath = paths.find((p) => p.toLowerCase().endsWith('.txt'));
+        if (txtPath) {
+          void handleDroppedCookiePath(txtPath);
+        }
+      });
+
       if (!desktopFlag) {
         unlistenPlugin = await tauriApi.onAndroidPluginEvents(
           (payload) => {
@@ -160,8 +274,11 @@ export function App() {
       unlistenTasks?.();
       unlistenShared?.();
       unlistenPlugin?.();
+      unlistenTrayQuick?.();
+      unlistenAllDone?.();
+      unlistenDragDrop?.();
     };
-  }, [bootstrapEngine]);
+  }, [bootstrapEngine, handleDroppedCookiePath, showToast]);
 
   // Smart clipboard sniffer on window focus
   useEffect(() => {
@@ -181,11 +298,6 @@ export function App() {
     window.addEventListener('focus', checkClipboard);
     return () => window.removeEventListener('focus', checkClipboard);
   }, [engineReady, settings?.clipboardAutoDetect, dismissedClipboardUrls]);
-
-  const handleSaveSettings = async (next: AppSettings) => {
-    const saved = await tauriApi.saveSettings(next);
-    setSettings(saved);
-  };
 
   const activeQueueCount = useMemo(
     () =>
@@ -231,6 +343,16 @@ export function App() {
             onDrop={(e) => {
               e.preventDefault();
               setDraggingOver(false);
+              const droppedFiles = Array.from(e.dataTransfer.files || []) as Array<
+                File & { path?: string }
+              >;
+              const droppedTxt = droppedFiles.find(
+                (f) => f.name.toLowerCase().endsWith('.txt') && f.path
+              );
+              if (droppedTxt?.path) {
+                void handleDroppedCookiePath(droppedTxt.path);
+                return;
+              }
               const raw =
                 e.dataTransfer.getData('text/uri-list') ||
                 e.dataTransfer.getData('text/plain');
@@ -337,12 +459,20 @@ export function App() {
                     showToast(`${dict.tasksAdded} (${count})`);
                     setActiveTab('queue');
                   }}
+                  onUpdateSettings={handleSaveSettings}
                   onToast={showToast}
                 />
               ) : activeTab === 'queue' ? (
                 <QueuePage tasks={tasks} />
               ) : activeTab === 'history' ? (
-                <HistoryPage tasks={tasks} />
+                <HistoryPage
+                  tasks={tasks}
+                  onReanalyze={(url) => {
+                    setActiveTab('discover');
+                    setPendingUrl(url);
+                  }}
+                  onToast={showToast}
+                />
               ) : (
                 <SettingsPage
                   settings={settings}

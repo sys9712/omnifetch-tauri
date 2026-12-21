@@ -51,6 +51,7 @@ interface DiscoverPageProps {
   onConsumePendingUrl: () => void;
   onConsumePendingQuickUrl: () => void;
   onEnqueued: (count: number) => void;
+  onUpdateSettings?: (next: AppSettings) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -71,6 +72,7 @@ export function DiscoverPage({
   onConsumePendingUrl,
   onConsumePendingQuickUrl,
   onEnqueued,
+  onUpdateSettings,
   onToast,
 }: DiscoverPageProps) {
   const t = useI18n();
@@ -85,12 +87,14 @@ export function DiscoverPage({
   const [errorCode, setErrorCode] = useState<AppErrorCode | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
 
-  const [mode, setMode] = useState<DownloadMode>('video');
-  const [h264Only, setH264Only] = useState(false);
+  const [mode, setMode] = useState<DownloadMode>(settings.preferredDownloadMode);
+  const [h264Only, setH264Only] = useState<boolean>(settings.preferredH264Only);
   const [selectedVideoFormatId, setSelectedVideoFormatId] = useState<string | null>(null);
   const [selectedAudioFormatId, setSelectedAudioFormatId] = useState<string | null>(null);
-  const [audioStrategy, setAudioStrategy] = useState<AudioStrategy>('transcode');
-  const [audioBitrateKbps, setAudioBitrateKbps] = useState(192);
+  const [audioStrategy, setAudioStrategy] = useState<AudioStrategy>(settings.preferredAudioStrategy);
+  const [audioBitrateKbps, setAudioBitrateKbps] = useState<number>(
+    settings.preferredAudioBitrateKbps
+  );
   const [videoContainer, setVideoContainer] = useState<VideoContainer>(settings.defaultVideoContainer);
   const [audioFormat, setAudioFormat] = useState<AudioFormat>(settings.defaultAudioFormat);
   const [filenameTemplate, setFilenameTemplate] = useState<FilenameTemplate>(settings.filenameTemplate);
@@ -115,12 +119,27 @@ export function DiscoverPage({
     setAudioFormat(settings.defaultAudioFormat);
     setFilenameTemplate(settings.filenameTemplate);
     setAllowDuplicate(!settings.skipDuplicates);
+    setMode(settings.preferredDownloadMode);
+    setAudioStrategy(settings.preferredAudioStrategy);
+    setAudioBitrateKbps(settings.preferredAudioBitrateKbps);
+    setH264Only(settings.preferredH264Only);
   }, [
     settings.defaultVideoContainer,
     settings.defaultAudioFormat,
     settings.filenameTemplate,
     settings.skipDuplicates,
+    settings.preferredDownloadMode,
+    settings.preferredAudioStrategy,
+    settings.preferredAudioBitrateKbps,
+    settings.preferredH264Only,
   ]);
+
+  /** 持久化使用者於探索頁調整的下載模式與格式偏好，下次開啟免重複設定 */
+  const persistPref = (partial: Partial<AppSettings>) => {
+    if (onUpdateSettings) {
+      void onUpdateSettings({ ...settings, ...partial });
+    }
+  };
 
   const buildBaseRequest = (url: string, title: string, overrides?: Partial<DownloadRequest>): DownloadRequest => ({
     url,
@@ -689,7 +708,10 @@ export function DiscoverPage({
                 <div className="grid grid-cols-2 gap-2 rounded-[var(--omni-control-radius)] bg-[var(--omni-surface-muted)] p-1">
                   <button
                     type="button"
-                    onClick={() => setMode('video')}
+                    onClick={() => {
+                      setMode('video');
+                      persistPref({ preferredDownloadMode: 'video' });
+                    }}
                     className={`inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--omni-control-radius)-2px)] py-2 text-xs font-semibold ${
                       mode === 'video'
                         ? 'bg-[var(--omni-primary)] text-[var(--omni-on-primary)]'
@@ -701,7 +723,10 @@ export function DiscoverPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMode('audio')}
+                    onClick={() => {
+                      setMode('audio');
+                      persistPref({ preferredDownloadMode: 'audio' });
+                    }}
                     className={`inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--omni-control-radius)-2px)] py-2 text-xs font-semibold ${
                       mode === 'audio'
                         ? 'bg-[var(--omni-primary)] text-[var(--omni-on-primary)]'
@@ -721,7 +746,11 @@ export function DiscoverPage({
                         <input
                           type="checkbox"
                           checked={h264Only}
-                          onChange={(e) => setH264Only(e.target.checked)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setH264Only(checked);
+                            persistPref({ preferredH264Only: checked });
+                          }}
                           className="accent-[var(--omni-primary)]"
                         />
                         <span>{t.h264OnlyLabel}</span>
@@ -774,7 +803,10 @@ export function DiscoverPage({
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <button
                         type="button"
-                        onClick={() => setAudioStrategy('originalStream')}
+                        onClick={() => {
+                          setAudioStrategy('originalStream');
+                          persistPref({ preferredAudioStrategy: 'originalStream' });
+                        }}
                         className={`omni-control border p-2.5 text-left text-xs font-semibold ${
                           audioStrategy === 'originalStream'
                             ? 'border-[var(--omni-primary)] bg-[var(--omni-primary-container)]/50'
@@ -785,7 +817,10 @@ export function DiscoverPage({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setAudioStrategy('transcode')}
+                        onClick={() => {
+                          setAudioStrategy('transcode');
+                          persistPref({ preferredAudioStrategy: 'transcode' });
+                        }}
                         className={`omni-control border p-2.5 text-left text-xs font-semibold ${
                           audioStrategy === 'transcode'
                             ? 'border-[var(--omni-primary)] bg-[var(--omni-primary-container)]/50'
@@ -834,7 +869,11 @@ export function DiscoverPage({
                             </label>
                             <select
                               value={audioBitrateKbps}
-                              onChange={(e) => setAudioBitrateKbps(Number(e.target.value))}
+                              onChange={(e) => {
+                                const kbps = Number(e.target.value);
+                                setAudioBitrateKbps(kbps);
+                                persistPref({ preferredAudioBitrateKbps: kbps });
+                              }}
                               className="omni-control w-full border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-2 font-mono text-xs"
                             >
                               {BITRATES.map((b) => (

@@ -5,8 +5,6 @@ const COMMANDS: &[&str] = &[
     "cancel_download",
     "get_version",
     "update_engine",
-    "open_login_webview",
-    "clear_webview_cookies",
     "show_status_notification",
     "consume_shared_url",
 ];

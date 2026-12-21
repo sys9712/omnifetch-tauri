@@ -57,22 +57,6 @@ impl<R: Runtime> OmnifetchAndroid<R> {
             .map_err(Into::into)
     }
 
-    pub fn open_login_webview(
-        &self,
-        args: OpenLoginWebViewArgs,
-    ) -> Result<OpenLoginWebViewResponse> {
-        self.0
-            .run_mobile_plugin("openLoginWebView", args)
-            .map_err(Into::into)
-    }
-
-    pub fn clear_webview_cookies(&self) -> Result<()> {
-        self.0
-            .run_mobile_plugin::<serde_json::Value>("clearWebViewCookies", ())
-            .map(|_| ())
-            .map_err(Into::into)
-    }
-
     pub fn show_status_notification(&self, args: ShowNotificationArgs) -> Result<()> {
         self.0
             .run_mobile_plugin::<serde_json::Value>("showStatusNotification", args)

@@ -9,6 +9,7 @@ import {
   Cpu,
   ExternalLink,
   Folder,
+  FolderSearch,
   FolderTree,
   Gauge,
   Globe,
@@ -31,6 +32,8 @@ import type {
   AudioFormat,
   AuthCookieMode,
   BrowserSource,
+  CookieDomainStats,
+  DetectedBrowserInfo,
   FilenameTemplate,
   FolderOrgMode,
   GuiStyle,
@@ -55,6 +58,34 @@ const LOGIN_PRESETS = [
   { label: 'Bilibili', url: 'https://passport.bilibili.com/login' },
 ];
 
+/**
+ * 各平臺有效 Cookie 筆數分佈徽章列：
+ * 協助使用者在同步瀏覽器或匯入 cookies.txt 後，直觀確認目標網站是否已有憑證。
+ */
+function CookieStatsBar({ stats }: { stats: CookieDomainStats }) {
+  const items = [
+    { label: 'Total', value: stats.total },
+    { label: 'Threads', value: stats.threads },
+    { label: 'IG', value: stats.instagram },
+    { label: 'YouTube', value: stats.youtube },
+    { label: 'X', value: stats.xTwitter },
+    { label: 'Bilibili', value: stats.bilibili },
+  ];
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px]">
+      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+      {items.map((item) => (
+        <span
+          key={item.label}
+          className="rounded-md bg-[var(--omni-surface-solid)] px-2 py-0.5 font-mono font-semibold text-[var(--omni-text)] shadow-2xs"
+        >
+          {item.label}: {item.value}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function SettingsPage({
   settings,
   engineVersion,
@@ -66,13 +97,19 @@ export function SettingsPage({
   const t = useI18n();
   const [updatingEngine, setUpdatingEngine] = useState(false);
   const [syncingAuth, setSyncingAuth] = useState(false);
-  const [activeLoginUrl, setActiveLoginUrl] = useState(LOGIN_PRESETS[0].url);
+  const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
+  const [cookieStats, setCookieStats] = useState<CookieDomainStats | null>(null);
+  const [browserSyncError, setBrowserSyncError] = useState<string | null>(null);
   const [logPath, setLogPath] = useState('');
   const [logModalContent, setLogModalContent] = useState<string | null>(null);
 
   useEffect(() => {
     void tauriApi.getDebugLogPath().then(setLogPath);
-  }, []);
+    if (isDesktop) {
+      void tauriApi.detectBrowsers().then(setDetectedBrowsers).catch(() => {});
+    }
+    void tauriApi.getCookieDomainStats().then(setCookieStats).catch(() => {});
+  }, [isDesktop, settings.authCookieMode, settings.cookiesFilePath]);
 
   const patch = async (partial: Partial<AppSettings>) => {
     await onUpdateSettings({ ...settings, ...partial });
@@ -85,57 +122,59 @@ export function SettingsPage({
 
   const handlePickCookies = async () => {
     const file = await tauriApi.pickCookiesFile();
-    if (file) {
+    if (!file) return;
+    try {
+      const stats = await tauriApi.analyzeCookiesFile(file);
+      setCookieStats(stats);
       await patch({
         authCookieMode: 'cookiesFile',
         cookiesFilePath: file,
       });
-    }
-  };
-
-  const handleSyncBrowser = async () => {
-    setSyncingAuth(true);
-    try {
-      const res = await tauriApi.syncBrowserCookies(settings.browserSource);
-      await patch({ authCookieMode: 'browserSync' });
-      onToast(`${res.cookieCount} Cookie(s)`);
+      onToast(`${t.settingsCookiesFileApplied} (${stats.total})`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSyncingAuth(false);
     }
   };
 
-  const handleOpenLogin = async (url: string) => {
-    setActiveLoginUrl(url);
-    setSyncingAuth(true);
-    try {
-      const mobileRes = await tauriApi.openLoginWindow(url);
-      if (mobileRes) {
-        await patch({
-          authCookieMode: 'inAppWebView',
-          sessionCookiesCount: mobileRes.cookieCount,
-        });
-        onToast(`${mobileRes.cookieCount} Cookie(s)`);
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSyncingAuth(false);
+  const handleScanDownloadsCookies = async () => {
+    const found = await tauriApi.scanDownloadsCookiesTxt();
+    if (!found) {
+      onToast(t.settingsCookiesNotFoundInDownloads);
+      return;
     }
-  };
-
-  const handleSyncLoginWindow = async () => {
-    setSyncingAuth(true);
     try {
-      const res = await tauriApi.syncLoginWindowCookies(activeLoginUrl);
+      const stats = await tauriApi.analyzeCookiesFile(found);
+      setCookieStats(stats);
       await patch({
-        authCookieMode: 'inAppWebView',
-        sessionCookiesCount: res.cookieCount,
+        authCookieMode: 'cookiesFile',
+        cookiesFilePath: found,
       });
-      onToast(`${res.cookieCount} Cookie(s)`);
+      onToast(`${t.settingsCookiesFileApplied} (${stats.total})`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSyncBrowser = async (overrideBrowser?: BrowserSource) => {
+    const targetBrowser = overrideBrowser ?? settings.browserSource;
+    setSyncingAuth(true);
+    setBrowserSyncError(null);
+    try {
+      const res = await tauriApi.syncBrowserCookies(targetBrowser);
+      setCookieStats(res.stats);
+      await patch({
+        authCookieMode: 'browserSync',
+        browserSource: targetBrowser,
+        browserCookiesCount: res.cookieCount,
+      });
+      onToast(`${res.cookieCount} Cookie(s) (${res.usedProfile})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (overrideBrowser) {
+        await patch({ browserSource: overrideBrowser });
+      }
+      setBrowserSyncError(msg);
+      onToast(msg);
     } finally {
       setSyncingAuth(false);
     }
@@ -143,11 +182,9 @@ export function SettingsPage({
 
   const handleClearLogin = async () => {
     await tauriApi.clearLoginCookies();
-    await patch({
-      sessionCookiesCount: 0,
-      authCookieMode:
-        settings.authCookieMode === 'inAppWebView' ? 'none' : settings.authCookieMode,
-    });
+    setCookieStats(null);
+    setBrowserSyncError(null);
+    await patch({ browserCookiesCount: 0 });
     onToast(t.settingsClear);
   };
 
@@ -376,6 +413,17 @@ export function SettingsPage({
           checked={settings.enableNotifications}
           onChange={(v) => void patch({ enableNotifications: v })}
         />
+        {isDesktop ? (
+          <>
+            <Divider />
+            <ToggleRow
+              icon={<Folder className="h-5 w-5" />}
+              label={t.settingsAutoOpenFolder}
+              checked={settings.autoOpenFolderOnComplete}
+              onChange={(v) => void patch({ autoOpenFolderOnComplete: v })}
+            />
+          </>
+        ) : null}
       </SectionBlock>
 
       {/* 3. Login & Network Authentication */}
@@ -388,7 +436,6 @@ export function SettingsPage({
           >
             <option value="none">{t.authNone}</option>
             {isDesktop ? <option value="browserSync">{t.authBrowserSync}</option> : null}
-            <option value="inAppWebView">{t.authInAppWebView}</option>
             <option value="cookiesFile">{t.authCookiesFile}</option>
           </select>
         </ResponsiveField>
@@ -397,78 +444,64 @@ export function SettingsPage({
         {isDesktop && settings.authCookieMode === 'browserSync' ? (
           <>
             <Divider />
-            <div className="space-y-2.5 px-4 py-3">
+            <div className="space-y-3 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold">{t.settingsSelectBrowser}</span>
                 <select
                   value={settings.browserSource}
-                  onChange={(e) =>
-                    void patch({ browserSource: e.target.value as BrowserSource })
-                  }
+                  onChange={(e) => {
+                    setBrowserSyncError(null);
+                    void patch({ browserSource: e.target.value as BrowserSource });
+                  }}
                   className="omni-control border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs"
                 >
-                  <option value="chrome">Google Chrome</option>
-                  <option value="edge">Microsoft Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
-                  <option value="safari">Safari (macOS)</option>
-                  <option value="chromium">Chromium</option>
+                  {(
+                    [
+                      ['chrome', 'Google Chrome'],
+                      ['edge', 'Microsoft Edge'],
+                      ['firefox', 'Firefox'],
+                      ['brave', 'Brave'],
+                      ['safari', 'Safari (macOS)'],
+                      ['chromium', 'Chromium'],
+                    ] as [BrowserSource, string][]
+                  ).map(([src, label]) => {
+                    const info = detectedBrowsers.find((b) => b.source === src);
+                    const suffix = info
+                      ? info.detected
+                        ? ` (${t.settingsBrowserInstalledTag}${info.profileCount > 0 ? ` · ${info.profileCount}` : ''})`
+                        : ` (${t.settingsBrowserNotDetected})`
+                      : '';
+                    return (
+                      <option key={src} value={src}>
+                        {label}
+                        {suffix}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
-              <button
-                type="button"
-                disabled={syncingAuth}
-                onClick={() => void handleSyncBrowser()}
-                className="omni-tonal-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncingAuth ? 'animate-spin' : ''}`} />
-                {t.settingsSyncBrowserNow}
-              </button>
-              <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
-                macOS 提示：讀取 Chrome/Edge/Brave 時若跳出鑰匙圈（Keychain）提示請點「允許」；Safari 需於「系統設定 → 完全磁碟取用權限」授權。若仍受系統阻擋，於 macOS 上可改用「App 內建安全登入視窗」（原生 WKWebView）或 Firefox。
-              </p>
-            </div>
-          </>
-        ) : null}
 
-        {/* Built-in Safe Login WebView Controls */}
-        {settings.authCookieMode === 'inAppWebView' ? (
-          <>
-            <Divider />
-            <div className="space-y-3 px-4 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold">{t.settingsLoginPresets}</span>
-                <span className="font-mono text-xs text-[var(--omni-text-muted)]">
-                  {t.settingsSessionCount}: {settings.sessionCookiesCount}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {LOGIN_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    disabled={syncingAuth}
-                    onClick={() => void handleOpenLogin(p.url)}
-                    className="omni-control inline-flex items-center gap-1 border border-[var(--omni-border)] px-2.5 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {isDesktop ? (
-                  <button
-                    type="button"
-                    disabled={syncingAuth}
-                    onClick={() => void handleSyncLoginWindow()}
-                    className="omni-primary-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {t.settingsSyncLoginState}
-                  </button>
-                ) : null}
-                {settings.sessionCookiesCount > 0 ? (
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--omni-text-muted)]">
+                <input
+                  type="checkbox"
+                  checked={settings.autoSyncBrowserCookies}
+                  onChange={(e) => void patch({ autoSyncBrowserCookies: e.target.checked })}
+                  className="accent-[var(--omni-primary)]"
+                />
+                <span>{t.settingsAutoSyncBrowser}</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncingAuth}
+                  onClick={() => void handleSyncBrowser()}
+                  className="omni-primary-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingAuth ? 'animate-spin' : ''}`} />
+                  {t.settingsSyncBrowserNow}
+                </button>
+                {settings.browserCookiesCount > 0 ? (
                   <button
                     type="button"
                     onClick={() => void handleClearLogin()}
@@ -478,41 +511,62 @@ export function SettingsPage({
                     {t.settingsClearLogin}
                   </button>
                 ) : null}
+                <span className="font-mono text-xs text-[var(--omni-text-muted)]">
+                  {t.settingsBrowserCookieCount}: {settings.browserCookiesCount}
+                </span>
               </div>
-              {isDesktop ? (
-                <div className="space-y-2 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] p-2.5">
-                  <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
-                    提示：Linux 的 WebKitGTK 內建視窗常遭 Threads / IG 阻擋（顯示空白或重複跳回登入）；建議直接用本機 Chrome / Firefox 登入並同步 Cookie：
-                  </p>
-                  <div className="flex flex-wrap gap-2">
+
+              {/* 各站有效 Cookie 筆數分佈 */}
+              {cookieStats && cookieStats.total > 0 ? (
+                <CookieStatsBar stats={cookieStats} />
+              ) : null}
+
+              {/* 一鍵開啟系統瀏覽器登入指定平台 */}
+              <div className="space-y-1.5 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] p-2.5">
+                <div className="text-[11px] font-medium text-[var(--omni-text-muted)]">
+                  {t.settingsOpenBrowserLogin}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {LOGIN_PRESETS.map((p) => (
                     <button
+                      key={p.label}
                       type="button"
-                      onClick={() => void tauriApi.openExternalUrl(activeLoginUrl)}
-                      className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
+                      onClick={() => void tauriApi.openExternalUrl(p.url)}
+                      className="omni-control inline-flex items-center gap-1 border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
                     >
-                      <Globe className="h-3.5 w-3.5" />
-                      改用系統瀏覽器開啟登入頁
+                      <ExternalLink className="h-3 w-3" />
+                      {p.label}
                     </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* macOS Keychain / 讀取錯誤診斷與 Firefox 一鍵備援 */}
+              {browserSyncError ? (
+                <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                  <p className="leading-relaxed">{browserSyncError}</p>
+                  {settings.browserSource !== 'firefox' ? (
                     <button
                       type="button"
-                      onClick={() => void patch({ authCookieMode: 'browserSync' })}
-                      className="omni-control inline-flex items-center gap-1.5 border border-[var(--omni-border)] px-2.5 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                      disabled={syncingAuth}
+                      onClick={() => void handleSyncBrowser('firefox')}
+                      className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      切換至瀏覽器 Cookie 同步
+                      {t.settingsSwitchToFirefox}
                     </button>
-                  </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           </>
         ) : null}
 
-        {/* Manual cookies.txt picker */}
+        {/* Manual cookies.txt picker & Downloads auto-scan */}
         {settings.authCookieMode === 'cookiesFile' ? (
           <>
             <Divider />
-            <div className="space-y-2 px-4 py-3">
+            <div className="space-y-2.5 px-4 py-3">
               <div className="flex items-start gap-3">
                 <Cookie className="h-5 w-5 shrink-0 text-[var(--omni-text-muted)]" />
                 <div className="min-w-0 flex-1">
@@ -531,16 +585,33 @@ export function SettingsPage({
                   <Upload className="h-3.5 w-3.5" />
                   {t.settingsPickCookies}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleScanDownloadsCookies()}
+                  className="omni-control inline-flex items-center gap-1.5 border border-[var(--omni-border)] px-3 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  <FolderSearch className="h-3.5 w-3.5" />
+                  {t.settingsScanDownloadsCookies}
+                </button>
                 {settings.cookiesFilePath ? (
                   <button
                     type="button"
-                    onClick={() => void patch({ cookiesFilePath: '' })}
+                    onClick={() => {
+                      setCookieStats(null);
+                      void patch({ cookiesFilePath: '' });
+                    }}
                     className="omni-control border border-[var(--omni-border)] px-3 py-1.5 text-xs font-semibold"
                   >
                     {t.settingsClear}
                   </button>
                 ) : null}
               </div>
+              {cookieStats && cookieStats.total > 0 ? (
+                <CookieStatsBar stats={cookieStats} />
+              ) : null}
+              <p className="text-[11px] text-[var(--omni-text-muted)]">
+                {t.settingsCookieDropHint}
+              </p>
             </div>
           </>
         ) : null}
@@ -561,7 +632,7 @@ export function SettingsPage({
       {/* 4. Appearance & Language */}
       <SectionBlock icon={<Palette className="h-4 w-4" />} title={t.settingsAppearance}>
         <ResponsiveField icon={<Palette className="h-5 w-5" />} label={t.settingsGuiStyle}>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3">
             {(
               [
                 ['proBlue', t.styleProBlue],
@@ -569,6 +640,7 @@ export function SettingsPage({
                 ['amberStudio', t.styleAmberStudio],
                 ['auroraViolet', t.styleAuroraViolet],
                 ['monochrome', t.styleMonochrome],
+                ['roseCrimson', t.styleRoseCrimson],
               ] as [GuiStyle, string][]
             ).map(([styleId, label]) => {
               const token = GUI_STYLE_TOKENS[styleId];
@@ -578,17 +650,17 @@ export function SettingsPage({
                   key={styleId}
                   type="button"
                   onClick={() => void patch({ guiStyle: styleId })}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition ${
                     active
-                      ? 'border-[var(--omni-primary)] bg-[var(--omni-primary-container)]'
-                      : 'border-[var(--omni-border)]'
+                      ? 'border-[var(--omni-primary)] bg-[var(--omni-primary-container)] shadow-xs'
+                      : 'border-[var(--omni-border)] hover:bg-black/5 dark:hover:bg-white/5'
                   }`}
                 >
                   <span
-                    className="h-2.5 w-2.5 rounded-full"
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{ backgroundColor: token.seedColor }}
                   />
-                  {label}
+                  <span className="truncate">{label}</span>
                 </button>
               );
             })}

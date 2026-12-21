@@ -45,20 +45,6 @@ pub struct UpdateEngineResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenLoginWebViewArgs {
-    pub url: String,
-    pub domains: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenLoginWebViewResponse {
-    pub cookie_count: usize,
-    pub session_file_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ShowNotificationArgs {
     pub title: String,
     pub body: String,

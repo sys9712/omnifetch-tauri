@@ -40,14 +40,6 @@ impl<R: Runtime> OmnifetchAndroid<R> {
         Err(crate::Error::UnsupportedPlatform)
     }
 
-    pub fn open_login_webview(&self, _args: OpenLoginWebViewArgs) -> Result<OpenLoginWebViewResponse> {
-        Err(crate::Error::UnsupportedPlatform)
-    }
-
-    pub fn clear_webview_cookies(&self) -> Result<()> {
-        Ok(())
-    }
-
     pub fn show_status_notification(&self, _args: ShowNotificationArgs) -> Result<()> {
         Ok(())
     }

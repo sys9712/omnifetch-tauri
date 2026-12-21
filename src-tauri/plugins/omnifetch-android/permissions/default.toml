@@ -9,8 +9,6 @@ permissions = [
   "allow-cancel-download",
   "allow-get-version",
   "allow-update-engine",
-  "allow-open-login-webview",
-  "allow-clear-webview-cookies",
   "allow-show-status-notification",
   "allow-consume-shared-url",
 ]

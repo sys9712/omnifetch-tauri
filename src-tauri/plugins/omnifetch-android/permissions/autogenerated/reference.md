@@ -10,8 +10,6 @@ Default permissions for the OmniFetch Android engine plugin
 - `allow-cancel-download`
 - `allow-get-version`
 - `allow-update-engine`
-- `allow-open-login-webview`
-- `allow-clear-webview-cookies`
 - `allow-show-status-notification`
 - `allow-consume-shared-url`
 
@@ -46,32 +44,6 @@ Enables the cancel_download command without any pre-configured scope.
 <td>
 
 Denies the cancel_download command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`omnifetch-android:allow-clear-webview-cookies`
-
-</td>
-<td>
-
-Enables the clear_webview_cookies command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`omnifetch-android:deny-clear-webview-cookies`
-
-</td>
-<td>
-
-Denies the clear_webview_cookies command without any pre-configured scope.
 
 </td>
 </tr>
@@ -176,32 +148,6 @@ Enables the initialize command without any pre-configured scope.
 <td>
 
 Denies the initialize command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`omnifetch-android:allow-open-login-webview`
-
-</td>
-<td>
-
-Enables the open_login_webview command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`omnifetch-android:deny-open-login-webview`
-
-</td>
-<td>
-
-Denies the open_login_webview command without any pre-configured scope.
 
 </td>
 </tr>

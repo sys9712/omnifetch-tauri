@@ -138,6 +138,29 @@ export const GUI_STYLE_TOKENS: Record<GuiStyle, GuiStyleToken> = {
     glowA: 'rgba(148, 163, 184, 0.20)',
     glowB: 'rgba(100, 116, 139, 0.14)',
   },
+  // 玫瑰緋：高質感深緋紅與粉玫漸層，搭配柔和玫粉底色與暖光暈，完成 3×2 風格矩陣
+  roseCrimson: {
+    id: 'roseCrimson',
+    seedColor: '#E11D48',
+    primaryLight: '#BE123C',
+    primaryEndLight: '#EC4899',
+    primaryDark: '#FB7185',
+    primaryEndDark: '#F472B6',
+    primaryContainerLight: '#FFE4E6',
+    primaryContainerDark: '#5B122A',
+    bgLight: '#FDF2F6',
+    bgDark: '#1D0B14',
+    surfaceLight: 'rgba(255, 250, 252, 0.86)',
+    surfaceDark: 'rgba(38, 15, 27, 0.82)',
+    surfaceSolidLight: '#FFFAFC',
+    surfaceSolidDark: '#260F1B',
+    borderLight: 'rgba(225, 29, 72, 0.20)',
+    borderDark: 'rgba(251, 113, 133, 0.26)',
+    cardRadiusPx: 14,
+    controlRadiusPx: 10,
+    glowA: 'rgba(225, 29, 72, 0.34)',
+    glowB: 'rgba(236, 72, 153, 0.24)',
+  },
 };
 
 export function resolveIsDark(mode: ThemeMode): boolean {
