@@ -27,7 +27,7 @@ describe('OmniFetch App UI flows', () => {
     });
     const setupMock = vi
       .spyOn(tauriApi, 'setupEngine')
-      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockRejectedValueOnce({ code: 'binaryMissing', rawMessage: 'Plugin initialize failed' })
       .mockResolvedValueOnce({
         ready: true,
         version: '2026.12.01',
@@ -42,6 +42,8 @@ describe('OmniFetch App UI flows', () => {
     });
     expect(retryBtn).toBeInTheDocument();
     expect(setupMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Plugin initialize failed/)).toBeInTheDocument();
+    expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
 
     fireEvent.click(retryBtn);
 

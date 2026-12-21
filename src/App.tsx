@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, History, ListVideo, Settings } from 'lucide-react';
 import appIconUrl from '../assets/app_icon.png';
-import { tauriApi } from './api/tauri';
+import { formatUnknownError, tauriApi } from './api/tauri';
 import { ClipboardSnifferBar } from './components/ClipboardSnifferBar';
 import { EngineGate } from './components/EngineGate';
 import { AmbientBackdrop } from './components/OmniCard';
@@ -117,7 +117,7 @@ export function App() {
       }
     } catch (err) {
       setEngineReady(false);
-      setEngineError(err instanceof Error ? err.message : String(err));
+      setEngineError(formatUnknownError(err));
     } finally {
       setEngineLoading(false);
     }

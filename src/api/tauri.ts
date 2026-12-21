@@ -72,6 +72,38 @@ export function parseEngineError(err: unknown): EngineExceptionPayload {
   return { code: 'unknown', rawMessage: msg };
 }
 
+/**
+ * 將任意異常值（包含 Tauri EngineError 物件、原生 Error 或字串）轉為可讀的錯誤訊息文字。
+ *
+ * 用途說明：防止 JS 原生 `String(err)` 將後端回傳的結構化 JSON 錯誤物件顯示為 `[object Object]`。
+ * 設計思路：依序讀取 `Error.message`、`rawMessage`、`message`、`error` 欄位，最後安全序列化 JSON。
+ * 使用方式：於 `App.tsx` 啟動與設定錯誤提示等 catch 區塊呼叫。
+ */
+export function formatUnknownError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  if (typeof err === 'object' && err !== null) {
+    const record = err as Record<string, unknown>;
+    if (typeof record.rawMessage === 'string' && record.rawMessage.trim()) {
+      return typeof record.code === 'string'
+        ? `[${record.code}] ${record.rawMessage}`
+        : record.rawMessage;
+    }
+    if (typeof record.message === 'string' && record.message.trim()) {
+      return record.message;
+    }
+    if (typeof record.error === 'string' && record.error.trim()) {
+      return record.error;
+    }
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return 'Unknown error';
+    }
+  }
+  return String(err);
+}
+
 export const tauriApi = {
   checkEngineStatus: (): Promise<EngineStatus> =>
     isTauriRuntime()

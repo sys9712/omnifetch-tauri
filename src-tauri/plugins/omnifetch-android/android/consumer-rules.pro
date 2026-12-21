@@ -1,3 +1,6 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class app.tauri.** { *; }
 -keep class com.omnifetch.android.** { *; }
 -keep class com.yausername.** { *; }
+-keep class org.apache.commons.** { *; }
 -dontwarn com.yausername.**

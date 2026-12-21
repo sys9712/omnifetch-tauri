@@ -98,7 +98,8 @@ class OmniFetchAndroidPlugin(private val activity: Activity) : Plugin(activity) 
                 invoke.resolve(JSObject().apply { put("ok", true) })
             } catch (e: Throwable) {
                 Log.e("OmniFetchPlugin", "initialize failed", e)
-                invoke.reject(e.message ?: e.toString())
+                val detail = "${e::class.java.simpleName}: ${e.message ?: e.cause?.message ?: e.toString()}"
+                invoke.reject(detail)
             }
         }
     }

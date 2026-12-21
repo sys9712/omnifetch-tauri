@@ -48,12 +48,37 @@ for (const rel of ['app/build.gradle.kts', 'app/build.gradle']) {
     content = content.replace(/android\s*\{/, `android {${pkgSnippet}`);
   }
 
+  // 關閉 Release R8 程式碼縮減／混淆（涵蓋舊版 isMinifyEnabled 與新版 AGP 9 的 optimization { enable = true }），
+  // 避免 @Command 註解與 youtubedl-android 反射類別遭裁切而導致指令找不到。
   content = content.replace(/isMinifyEnabled\s*=\s*true/g, 'isMinifyEnabled = false');
   content = content.replace(/minifyEnabled\s*=\s*true/g, 'minifyEnabled = false');
   content = content.replace(/minifyEnabled\s+true/g, 'minifyEnabled false');
+  content = content.replace(
+    /(optimization\s*\{[^}]*?\benable\s*=\s*)true/gs,
+    '$1false'
+  );
 
   fs.writeFileSync(full, content, 'utf8');
   console.log(`Patched Android build config in ${rel}`);
+}
+
+// 2b. 雙重防護：即使未來啟用 R8，也確保保留 Tauri @Command 註解與 youtubedl-android 相依套件
+const proguardPath = path.join(androidRoot, 'app/proguard-rules.pro');
+if (fs.existsSync(proguardPath)) {
+  let pg = fs.readFileSync(proguardPath, 'utf8');
+  if (!pg.includes('com.omnifetch.android')) {
+    pg += `
+# OmniFetch & Tauri Plugin keep rules
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class app.tauri.** { *; }
+-keep class com.omnifetch.** { *; }
+-keep class com.yausername.** { *; }
+-keep class org.apache.commons.** { *; }
+-dontwarn com.yausername.**
+`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Patched Android proguard-rules.pro');
+  }
 }
 
 // 3. Patch localized Chinese app name ("萬象流影") while preserving any generated keys in default values/strings.xml

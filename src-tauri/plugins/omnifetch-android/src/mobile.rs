@@ -20,7 +20,7 @@ pub struct OmnifetchAndroid<R: Runtime>(PluginHandle<R>);
 impl<R: Runtime> OmnifetchAndroid<R> {
     pub fn initialize(&self) -> Result<()> {
         self.0
-            .run_mobile_plugin::<serde_json::Value>("initialize", ())
+            .run_mobile_plugin::<serde_json::Value>("initialize", serde_json::json!({}))
             .map(|_| ())
             .map_err(Into::into)
     }
@@ -47,13 +47,13 @@ impl<R: Runtime> OmnifetchAndroid<R> {
 
     pub fn get_version(&self) -> Result<VersionResponse> {
         self.0
-            .run_mobile_plugin("getVersion", ())
+            .run_mobile_plugin("getVersion", serde_json::json!({}))
             .map_err(Into::into)
     }
 
     pub fn update_engine(&self) -> Result<UpdateEngineResponse> {
         self.0
-            .run_mobile_plugin("updateEngine", ())
+            .run_mobile_plugin("updateEngine", serde_json::json!({}))
             .map_err(Into::into)
     }
 
