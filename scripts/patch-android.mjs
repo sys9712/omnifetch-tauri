@@ -149,7 +149,27 @@ if (fs.existsSync(manifestPath)) {
   console.log('Patched AndroidManifest.xml');
 }
 
-// 5. Patch generated MainActivity.kt to forward ACTION_SEND shared links into OmniFetchAndroidPlugin
+// 4b. 修補淺色／深色 Android 主題底色，確保系統列與啟動畫面與 App 主視覺一致不閃白
+for (const [dirName, bgHex, isLightTheme] of [
+  ['values', '#F3F7FD', true],
+  ['values-night', '#060D1A', false],
+]) {
+  const resDir = path.join(androidRoot, 'app/src/main/res', dirName);
+  fs.mkdirSync(resDir, { recursive: true });
+  const themeXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 同步淺色／深色視窗底色與系統列外觀，避免 Android Edge-to-Edge 模式下啟動閃白或色塊落差 -->
+    <style name="Theme.omnifetch" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">${bgHex}</item>
+        <item name="android:windowLightStatusBar">${isLightTheme}</item>
+    </style>
+</resources>
+`;
+  fs.writeFileSync(path.join(resDir, 'themes.xml'), themeXml, 'utf8');
+}
+console.log('Patched Android light/night themes.xml');
+
+// 5. 修補 MainActivity.kt：整合 ACTION_SEND 分享連結轉發與原生 WindowInsetsCompat 安全區域內距
 const mainActivityDir = path.join(androidRoot, 'app/src/main/java/com/omnifetch/omnifetch');
 if (fs.existsSync(mainActivityDir)) {
   const mainKtPath = path.join(mainActivityDir, 'MainActivity.kt');
@@ -157,12 +177,26 @@ if (fs.existsSync(mainActivityDir)) {
     const mainKt = `package com.omnifetch.omnifetch
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.omnifetch.android.OmniFetchAndroidPlugin
 
+/**
+ * Android 主視窗 Activity：
+ * 1. 轉發外部 App 分享（ACTION_SEND）的影音網址至 OmniFetchAndroidPlugin。
+ * 2. 啟用 WindowInsetsCompat 原生安全區內距，確保標題列不與時間欄重疊、底部工具列不壓在手勢條／三鍵導覽列下方。
+ */
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    applySystemBarInsets()
     forwardShareIntent(intent)
   }
 
@@ -170,6 +204,43 @@ class MainActivity : TauriActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     forwardShareIntent(intent)
+  }
+
+  /**
+   * 依據系統目前深淺模式同步背景色與系統列圖示對比，並將狀態列、挖孔、導覽列與軟鍵盤範圍轉為內容內距。
+   * 設計思路：Android 15+（targetSdk >= 35）強制 Edge-to-Edge，且部分 WebView 版本對 CSS env(safe-area-inset-*) 回傳 0px；
+   * 改於原生層對 android.R.id.content 套用 padding，可 100% 保證跨版本不重疊且底部導覽按鈕好點擊。
+   */
+  private fun applySystemBarInsets() {
+    val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+      Configuration.UI_MODE_NIGHT_YES
+    val barBgColor = Color.parseColor(if (isNight) "#060D1A" else "#F3F7FD")
+
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.decorView.setBackgroundColor(barBgColor)
+
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+      @Suppress("DEPRECATION")
+      window.statusBarColor = barBgColor
+      @Suppress("DEPRECATION")
+      window.navigationBarColor = barBgColor
+    }
+
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.isAppearanceLightStatusBars = !isNight
+    controller.isAppearanceLightNavigationBars = !isNight
+
+    val contentView = findViewById<View>(android.R.id.content) ?: return
+    ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
+      val bars = windowInsets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or
+          WindowInsetsCompat.Type.displayCutout() or
+          WindowInsetsCompat.Type.ime()
+      )
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      WindowInsetsCompat.CONSUMED
+    }
+    ViewCompat.requestApplyInsets(contentView)
   }
 
   private fun forwardShareIntent(intent: Intent?) {
@@ -184,6 +255,7 @@ class MainActivity : TauriActivity() {
 }
 `;
     fs.writeFileSync(mainKtPath, mainKt, 'utf8');
-    console.log('Patched MainActivity.kt for Share Intent');
+    console.log('Patched MainActivity.kt for Share Intent & WindowInsets');
   }
 }
+

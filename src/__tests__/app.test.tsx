@@ -249,4 +249,61 @@ describe('OmniFetch App UI flows', () => {
       expect(fetchMock).toHaveBeenCalledWith('https://www.threads.com/@user/post/ABC123');
     });
   });
+
+  it('shows Android cookie sandbox notice, paste-cookie import flow, and single-line ClipboardSnifferBar title', async () => {
+    vi.spyOn(tauriApi, 'isDesktopPlatform').mockResolvedValue(false);
+    vi.spyOn(tauriApi, 'checkEngineStatus').mockResolvedValue({
+      ready: true,
+      version: '2026.12.01',
+      hasFfmpeg: true,
+      error: null,
+    });
+    vi.spyOn(tauriApi, 'readClipboardText').mockResolvedValue(
+      'https://www.threads.com/@demo/post/XYZ789'
+    );
+    const importMock = vi.spyOn(tauriApi, 'importCookiesText').mockResolvedValue({
+      path: '/data/user/0/com.omnifetch.omnifetch/files/auth/imported_cookies.txt',
+      stats: { total: 4, threads: 4, instagram: 0, youtube: 0, xTwitter: 0, bilibili: 0 },
+    });
+
+    render(<App />);
+
+    // 驗證剪貼簿提示條顯示不折行標題與雙操作按鈕
+    const clipTitle = await screen.findByText(/偵測到剪貼簿影音連結|Media URL detected in clipboard/i);
+    expect(clipTitle.className).toContain('whitespace-nowrap');
+    expect(
+      screen.getByRole('button', { name: /^(立即解析|Analyze)$/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /^(極速直下|Quick Download)$/ })
+    ).toBeInTheDocument();
+
+    // 切換至設定頁驗證 Android 沙盒提示與貼上匯入 Cookie
+    const settingsBtns = await screen.findAllByRole('button', { name: /設定|Settings/ });
+    fireEvent.click(settingsBtns[0]);
+
+    expect(
+      await screen.findByText(/Android 系統沙盒限制|Android sandboxing prevents/)
+    ).toBeInTheDocument();
+
+    const authSelect = screen
+      .getAllByRole('combobox')
+      .find((el) => el.innerHTML.includes('cookiesFile'));
+    expect(authSelect).toBeTruthy();
+    expect(authSelect!.innerHTML).not.toContain('browserSync');
+    fireEvent.change(authSelect!, { target: { value: 'cookiesFile' } });
+
+    const textarea = await screen.findByPlaceholderText(/sessionid=xxx/);
+    fireEvent.change(textarea, { target: { value: 'sessionid=abc; csrftoken=def;' } });
+
+    const applyBtn = screen.getByRole('button', {
+      name: /套用貼上內容|Import Pasted Cookies/,
+    });
+    fireEvent.click(applyBtn);
+
+    await waitFor(() => {
+      expect(importMock).toHaveBeenCalledWith('sessionid=abc; csrftoken=def;', 'threads.com');
+      expect(screen.getByText('Threads: 4')).toBeInTheDocument();
+    });
+  });
 });

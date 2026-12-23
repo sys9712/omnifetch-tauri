@@ -394,3 +394,12 @@ pub struct BrowserProfileInfo {
     pub cookies_db_path: String,
     pub is_last_used: bool,
 }
+
+/// 貼上 Cookie 文字匯入後的結果，回傳儲存路徑與各平台有效筆數統計。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCookiesResult {
+    pub path: String,
+    pub stats: CookieDomainStats,
+}
+

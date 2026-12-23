@@ -890,8 +890,7 @@ fn chromium_epoch_to_unix_secs(expires_utc_micros: i64) -> i64 {
 
 /// 格式化單筆 Netscape HTTP Cookie 文字行（支援 `#HttpOnly_` 前綴）。
 ///
-/// 用途說明：統一標準化原生解密輸出格式，確保 `yt-dlp` 與 `analyze_netscape_cookies` 皆可正確讀取。
-#[cfg(any(target_os = "macos", test))]
+/// 用途說明：統一標準化原生解密與貼上轉換的輸出格式，確保 `yt-dlp` 與 `analyze_netscape_cookies` 皆可正確讀取。
 fn format_netscape_cookie_line(
     domain: &str,
     path: &str,
@@ -1125,9 +1124,184 @@ pub fn export_macos_chromium_cookies_native(
     Ok(count)
 }
 
+/// 取得使用者透過「貼上文字匯入」保存的標準 Netscape Cookie 檔案路徑。
+///
+/// 用途說明：集中管理由行動版或桌面版直接貼上並正規化後的 Cookie 檔案，避開 Android Scoped Storage `content://` 限制。
+///
+/// 設計思路：置於 App 專屬資料目錄的 `auth/imported_cookies.txt`，與瀏覽器同步快取檔隔離。
+///
+/// 使用方式：傳入 `app_data_dir`，回傳完整 `PathBuf`。
+pub fn imported_cookies_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("auth").join("imported_cookies.txt")
+}
+
+/// 正規化並驗證 Cookie 匯入時的目標網域。
+fn normalize_cookie_domain(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    let host_part = without_scheme.split('/').next().unwrap_or("");
+    let host_no_port = host_part.split(':').next().unwrap_or("");
+    let normalized = host_no_port.trim_start_matches('.').trim();
+    if normalized.is_empty()
+        || !normalized.contains('.')
+        || !normalized
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err("請選擇或輸入有效的目標網站網域（例如 threads.com）。".into());
+    }
+    Ok(normalized.to_string())
+}
+
+/// 依目標網域擴展原始 `Cookie:` Header 應同步寫入的網域清單（Threads 與 X 自動補齊雙網域）。
+fn domain_targets_for_raw_header(domain: &str) -> Vec<String> {
+    if domain == "threads.com"
+        || domain.ends_with(".threads.com")
+        || domain == "threads.net"
+        || domain.ends_with(".threads.net")
+    {
+        return vec![".threads.com".into(), ".threads.net".into()];
+    }
+    if domain == "x.com"
+        || domain.ends_with(".x.com")
+        || domain == "twitter.com"
+        || domain.ends_with(".twitter.com")
+    {
+        return vec![".x.com".into(), ".twitter.com".into()];
+    }
+    vec![format!(".{domain}")]
+}
+
+/// 將原始 HTTP `Cookie:` Header 字串轉換為標準 Netscape HTTP Cookie File 內容。
+fn convert_raw_cookie_header_to_netscape(raw: &str, domain: &str) -> Result<String, String> {
+    let targets = domain_targets_for_raw_header(domain);
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    let mut count = 0usize;
+
+    for chunk in raw.split([';', '\n', '\r']) {
+        let mut piece = chunk.trim();
+        if piece.is_empty() || piece.starts_with('#') {
+            continue;
+        }
+        // 允許使用者整行貼上包含 "Cookie:" 前綴的請求標頭
+        if let Some(rest) = piece
+            .strip_prefix("cookie:")
+            .or_else(|| piece.strip_prefix("Cookie:"))
+            .or_else(|| piece.strip_prefix("COOKIE:"))
+        {
+            piece = rest.trim();
+        }
+        let Some((k, v)) = piece.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key.is_empty() || key.chars().any(char::is_whitespace) {
+            continue;
+        }
+        for target_domain in &targets {
+            out.push_str(&format_netscape_cookie_line(
+                target_domain,
+                "/",
+                true,
+                false,
+                0,
+                key,
+                val,
+            ));
+        }
+        count += 1;
+    }
+
+    if count == 0 {
+        return Err("無法從貼上的內容解析出有效的 Cookie，請確認為 Netscape cookies.txt 或 name=value; 格式。".into());
+    }
+    Ok(out)
+}
+
+/// 解析使用者貼上的 Cookie 文字（自動辨識 Netscape `cookies.txt` 或原始 `Cookie:` Header）並寫入專屬檔案。
+///
+/// 用途說明：提供 Android（受沙盒限制無法直讀瀏覽器 SQLite）及桌面使用者最穩定的 Cookie 匯入方式。
+///
+/// 設計思路：
+/// 1. 優先透過 `analyze_netscape_cookies` 偵測是否為標準 Netscape 格式；若有效筆數 > 0 則保留原紀錄並補齊標頭。
+/// 2. 否則以原始 `Cookie:` Header 解析，依 `default_domain` 轉換為標準 Netscape 列（Threads 自動補寫 `.threads.com` 與 `.threads.net`）。
+/// 3. 寫入 `<app_data_dir>/auth/imported_cookies.txt` 並設定 Unix 權限 `0600`，避免明文憑證遭其他程式讀取。
+///
+/// 使用方式：傳入貼上文字、預設目標網域與 `app_data_dir`，成功時回傳 `(檔案路徑, 各平台統計)`。
+pub fn normalize_and_import_cookies_text(
+    raw_text: &str,
+    default_domain: &str,
+    app_data_dir: &Path,
+) -> Result<(String, CookieDomainStats), String> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return Err("請先貼上 cookies.txt 內容或 Cookie: Header 字串。".into());
+    }
+
+    // 步驟 1：自動判斷輸入格式是否已為 Netscape cookies.txt
+    let normalized = if analyze_netscape_cookies(trimmed).total > 0 {
+        if trimmed.starts_with("# Netscape HTTP Cookie File") {
+            format!("{trimmed}\n")
+        } else {
+            format!("# Netscape HTTP Cookie File\n{trimmed}\n")
+        }
+    } else {
+        // 步驟 2：非 Netscape 格式時，嘗試以原始 Cookie Header 轉檔
+        let domain = normalize_cookie_domain(default_domain)?;
+        convert_raw_cookie_header_to_netscape(trimmed, &domain)?
+    };
+
+    let stats = analyze_netscape_cookies(&normalized);
+    if stats.total == 0 {
+        return Err("未解析出任何有效的 Cookie 紀錄。".into());
+    }
+
+    // 步驟 3：寫入受保護的 App 專屬認證檔案
+    let out_path = imported_cookies_path(app_data_dir);
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&out_path, normalized).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o600));
+    }
+
+    Ok((out_path.to_string_lossy().into_owned(), stats))
+}
+
+/// 組合自動掃描 `cookies.txt` 時要檢查的候選下載目錄清單。
+fn candidate_download_cookie_dirs(preferred_download_dir: &str) -> Vec<PathBuf> {
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !search_dirs.contains(&dir) {
+            search_dirs.push(dir);
+        }
+    };
+
+    if let Some(sys_dl) = dirs::download_dir() {
+        push_unique(sys_dl);
+    }
+    // Android 上 dirs::download_dir() 常回傳 None，因此顯式納入系統公開下載資料夾
+    #[cfg(target_os = "android")]
+    {
+        push_unique(PathBuf::from("/storage/emulated/0/Download"));
+        push_unique(PathBuf::from("/storage/emulated/0/Download/OmniFetch"));
+    }
+    if !preferred_download_dir.trim().is_empty() {
+        push_unique(PathBuf::from(preferred_download_dir.trim()));
+    }
+    search_dirs
+}
+
 /// 自動掃描系統下載資料夾或程式下載目錄中最新匯出的 `cookies.txt` 檔案。
 ///
-/// 用途說明：協助瀏覽器無法直接解密鑰匙圈的使用者，一鍵套用透過擴充套件匯出的 Netscape Cookie 檔。
+/// 用途說明：協助瀏覽器無法直接解密鑰匙圈或位於 Android 沙盒的使用者，一鍵套用透過擴充套件匯出的 Netscape Cookie 檔。
 ///
 /// 設計思路：
 /// 1. 優先檢查標準檔名 `cookies.txt`，其次掃描含 `cookies` 且副檔名為 `.txt` 的最新檔案。
@@ -1135,16 +1309,7 @@ pub fn export_macos_chromium_cookies_native(
 ///
 /// 使用方式：傳入使用者的下載目錄路徑（可為空），找到合法檔案時回傳完整路徑字串。
 pub fn scan_downloads_cookies_txt(preferred_download_dir: &str) -> Option<String> {
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(sys_dl) = dirs::download_dir() {
-        search_dirs.push(sys_dl);
-    }
-    if !preferred_download_dir.trim().is_empty() {
-        let pref = PathBuf::from(preferred_download_dir.trim());
-        if !search_dirs.contains(&pref) {
-            search_dirs.push(pref);
-        }
-    }
+    let search_dirs = candidate_download_cookie_dirs(preferred_download_dir);
 
     let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for dir in search_dirs {
@@ -1348,5 +1513,59 @@ mod tests {
             line,
             "#HttpOnly_.threads.com\tTRUE\t/\tTRUE\t1705526400\tsessionid\tvalwithnewline\n"
         );
+    }
+
+    #[test]
+    fn imports_raw_cookie_header_and_expands_threads_domains() {
+        let root = std::env::temp_dir().join(format!(
+            "omnifetch_import_raw_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (path, stats) = normalize_and_import_cookies_text(
+            "Cookie: sessionid=abc123; csrftoken=xyz789;",
+            "https://www.threads.com/login",
+            &root,
+        )
+        .unwrap();
+        assert!(Path::new(&path).exists());
+        assert_eq!(stats.threads, 4); // .threads.com 與 .threads.net 各 2 筆
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains(".threads.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc123"));
+        assert!(content.contains(".threads.net\tTRUE\t/\tTRUE\t0\tcsrftoken\txyz789"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn imports_netscape_cookies_text_directly() {
+        let root = std::env::temp_dir().join(format!(
+            "omnifetch_import_netscape_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sample = "#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tig_sec\n\
+            .youtube.com\tTRUE\t/\tTRUE\t0\tVISITOR_INFO1_LIVE\tyt_vis\n";
+        let (path, stats) = normalize_and_import_cookies_text(sample, "threads.com", &root).unwrap();
+        assert!(Path::new(&path).exists());
+        assert_eq!(stats.total, 2);
+        assert_eq!(stats.instagram, 1);
+        assert_eq!(stats.youtube, 1);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("# Netscape HTTP Cookie File\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_invalid_or_empty_cookie_text() {
+        let root = std::env::temp_dir().join("omnifetch_import_invalid_unused");
+        assert!(normalize_and_import_cookies_text("   ", "threads.com", &root).is_err());
+        assert!(normalize_and_import_cookies_text("not a cookie", "threads.com", &root).is_err());
+        assert!(normalize_and_import_cookies_text("a=b", "invalid domain", &root).is_err());
     }
 }

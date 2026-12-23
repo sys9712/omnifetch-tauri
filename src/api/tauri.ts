@@ -16,6 +16,7 @@ import type {
   EngineExceptionPayload,
   EngineStatus,
   EngineUpdateResult,
+  ImportCookiesResult,
   MediaInfo,
 } from '../types';
 
@@ -184,6 +185,15 @@ export const tauriApi = {
   /** 解析指定路徑的 cookies.txt 檔案並回傳各平臺分佈統計 */
   analyzeCookiesFile: (path: string): Promise<CookieDomainStats> =>
     isTauriRuntime() ? invoke('analyze_cookies_file', { path }) : Promise.resolve(EMPTY_COOKIE_STATS),
+
+  /** 貼上 Cookie 文字（Netscape cookies.txt 或原始 Cookie Header）並寫入 App 專屬認證檔 */
+  importCookiesText: (text: string, defaultDomain: string): Promise<ImportCookiesResult> =>
+    isTauriRuntime()
+      ? invoke('import_cookies_text', { text, defaultDomain })
+      : Promise.resolve({
+          path: '/tmp/imported_cookies.txt',
+          stats: { ...EMPTY_COOKIE_STATS, total: 1, threads: 1 },
+        }),
 
   syncBrowserCookies: (
     browser: BrowserSource,

@@ -148,6 +148,20 @@ export const zhTW = {
   settingsBrowserInstalledTag: '已偵測',
   settingsBrowserNotDetected: '未偵測到',
   settingsCookieDropHint: '亦支援直接將 cookies.txt 檔案拖放至程式視窗匯入',
+  settingsAndroidCookieNotice:
+    'Android 系統沙盒限制一般 App 無法直接讀取 Chrome／Firefox 的私有 Cookie 資料庫；建議使用下方「貼上 Cookie 文字」、「自動掃描下載資料夾」或匯入 cookies.txt。',
+  settingsPasteCookiesTitle: '貼上 Cookie 文字直接匯入（推薦 Android）',
+  settingsPasteCookiesHint:
+    '支援直接貼上 Netscape cookies.txt 內容，或瀏覽器原始 Cookie: Header（如 sessionid=...; csrftoken=...）',
+  settingsPasteCookiesDomain: '原始 Header 套用網站',
+  settingsPasteCookiesPlaceholder:
+    '貼上 cookies.txt 全部內容，或例如：sessionid=xxx; csrftoken=yyy;',
+  settingsPasteCookiesApply: '套用貼上內容',
+  settingsPasteCookiesApplied: '已匯入貼上的 Cookie',
+  settingsPasteCookiesToggle: '展開貼上匯入',
+  settingsPasteCookiesHide: '收合貼上區',
+  settingsMobileCookieGuide:
+    '取得方式：可於 Firefox for Android／Edge Canary 安裝 Cookie-Editor 或 Get cookies.txt LOCALLY 匯出，或在電腦版匯出後傳到手機貼上。',
   settingsPickCookies: '選擇 cookies.txt',
   settingsClear: '清除',
   settingsProxy: 'HTTP / SOCKS5 代理伺服器',

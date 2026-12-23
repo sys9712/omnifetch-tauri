@@ -157,6 +157,7 @@ pub fn run() {
             commands::get_cookie_domain_stats,
             commands::scan_downloads_cookies_txt,
             commands::analyze_cookies_file,
+            commands::import_cookies_text,
             commands::sync_browser_cookies,
             commands::clear_login_cookies,
             commands::get_debug_log_path,

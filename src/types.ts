@@ -217,3 +217,10 @@ export interface EngineExceptionPayload {
   code: AppErrorCode;
   rawMessage: string;
 }
+
+/** 貼上 Cookie 文字匯入結果 */
+export interface ImportCookiesResult {
+  path: string;
+  stats: CookieDomainStats;
+}
+

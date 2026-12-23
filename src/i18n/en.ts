@@ -143,6 +143,20 @@ export const en: TranslationDict = {
   settingsBrowserInstalledTag: 'Detected',
   settingsBrowserNotDetected: 'Not found',
   settingsCookieDropHint: 'You can also drag & drop a cookies.txt file onto the window',
+  settingsAndroidCookieNotice:
+    'Android sandboxing prevents apps from reading Chrome/Firefox private cookie databases without root. Use "Paste Cookie Text", "Auto-scan Downloads", or pick a cookies.txt file below.',
+  settingsPasteCookiesTitle: 'Paste Cookie Text Directly (Recommended on Android)',
+  settingsPasteCookiesHint:
+    'Accepts Netscape cookies.txt format or raw Cookie: header strings (e.g. sessionid=...; csrftoken=...)',
+  settingsPasteCookiesDomain: 'Target Site (for raw header)',
+  settingsPasteCookiesPlaceholder:
+    'Paste full cookies.txt content, or raw header like: sessionid=xxx; csrftoken=yyy;',
+  settingsPasteCookiesApply: 'Import Pasted Cookies',
+  settingsPasteCookiesApplied: 'Imported pasted cookies',
+  settingsPasteCookiesToggle: 'Paste Text Import',
+  settingsPasteCookiesHide: 'Hide Paste Box',
+  settingsMobileCookieGuide:
+    'Tip: Export cookies via Cookie-Editor or Get cookies.txt LOCALLY in Firefox for Android / Edge Canary, or copy from your desktop browser.',
   settingsPickCookies: 'Pick cookies.txt',
   settingsClear: 'Clear',
   settingsProxy: 'HTTP / SOCKS5 Proxy',

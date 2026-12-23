@@ -8,7 +8,8 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::auth_cookies::{
     analyze_browser_sync_cookies, analyze_netscape_cookies, clear_browser_sync_cookies,
-    count_browser_sync_cookies, detect_installed_browsers, resolve_auth_for_request,
+    count_browser_sync_cookies, detect_installed_browsers, normalize_and_import_cookies_text,
+    resolve_auth_for_request,
 };
 #[cfg(desktop)]
 use crate::auth_cookies::{
@@ -24,7 +25,7 @@ use crate::models::{
     AppSettings, AudioFormat, AudioStrategy, AuthCookieMode, BrowserCookieSyncResult,
     BrowserProfileInfo, BrowserSource, CookieDomainStats, DetectedBrowserInfo, DownloadMode,
     DownloadRequest, DownloadTask, EngineStatus, EngineUpdateResult, FilenameTemplate,
-    FolderOrgMode, GuiStyle, MediaInfo, ThemeMode, VideoContainer,
+    FolderOrgMode, GuiStyle, ImportCookiesResult, MediaInfo, ThemeMode, VideoContainer,
 };
 use crate::queue::DownloadQueueManager;
 
@@ -232,6 +233,36 @@ pub fn analyze_cookies_file(path: String) -> Result<CookieDomainStats, String> {
         return Err("檔案中未偵測到有效的 Netscape HTTP Cookie 格式紀錄。".into());
     }
     Ok(stats)
+}
+
+/// 匯入使用者直接貼上的 Cookie 文字（支援 Netscape `cookies.txt` 或原始 `Cookie:` Header）。
+///
+/// 用途說明：解決 Android 沙盒無法直接讀取瀏覽器資料庫及檔案選擇器回傳 `content://` URI 無法直接讀取的痛點。
+///
+/// 設計思路：委派 `auth_cookies::normalize_and_import_cookies_text` 轉換並寫入 `<app_data_dir>/auth/imported_cookies.txt`，
+/// 同時自動將 `settings.auth_cookie_mode` 切換為 `CookiesFile` 並保存設定至 SQLite。
+///
+/// 使用方式：前端傳入 `{ text, defaultDomain }`，回傳 `ImportCookiesResult { path, stats }`。
+#[tauri::command]
+pub fn import_cookies_text(
+    ctx: State<'_, AppContext>,
+    text: String,
+    default_domain: String,
+) -> Result<ImportCookiesResult, String> {
+    let (path, stats) =
+        normalize_and_import_cookies_text(&text, &default_domain, &ctx.app_data_dir)?;
+    let mut settings = load_or_default_settings(&ctx);
+    settings.auth_cookie_mode = AuthCookieMode::CookiesFile;
+    settings.cookies_file_path = path.clone();
+    ctx.db.save_settings(&settings)?;
+    ctx.logger.log(
+        "AUTH",
+        &format!(
+            "Imported pasted cookies (total={}, threads={}, ig={}, yt={}, x={}, bili={})",
+            stats.total, stats.threads, stats.instagram, stats.youtube, stats.x_twitter, stats.bilibili
+        ),
+    );
+    Ok(ImportCookiesResult { path, stats })
 }
 
 /// 列出指定瀏覽器本機探勘到的所有有效設定檔（Profile），若權限不足則回傳明確的 macOS TCC 引導說明。

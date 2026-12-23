@@ -337,7 +337,7 @@ export function App() {
           />
         ) : (
           <div
-            className="flex min-h-screen w-full flex-col min-[720px]:flex-row"
+            className="flex h-dvh w-full flex-col overflow-hidden min-[720px]:flex-row"
             onDragOver={(e) => {
               e.preventDefault();
               setDraggingOver(true);
@@ -366,6 +366,28 @@ export function App() {
               }
             }}
           >
+            {/* 行動版獨立固定頂部標題列（< 720px）：與系統狀態列保持安全距離且不隨內容捲動 */}
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--omni-border)] bg-[var(--omni-surface)] px-3.5 pt-[max(0.5rem,var(--omni-safe-top))] pb-2.5 backdrop-blur-xl min-[720px]:hidden">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <img
+                  src={appIconUrl}
+                  alt={dict.appTitle}
+                  className="h-8 w-8 shrink-0 rounded-xl shadow-xs ring-1 ring-white/15"
+                />
+                <div className="min-w-0">
+                  <h1 className="truncate text-sm leading-tight font-bold tracking-wide">
+                    {navItems.find((n) => n.id === activeTab)?.label ?? dict.appTitle}
+                  </h1>
+                  <p className="truncate text-[10px] font-medium text-[var(--omni-text-muted)]">
+                    {dict.appTitle}
+                  </p>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--omni-text-muted)]">
+                yt-dlp {engineVersion}
+              </span>
+            </header>
+
             {/* Desktop Left Navigation Rail (>= 720px) */}
             <aside className="hidden w-24 shrink-0 flex-col items-center border-r border-[var(--omni-border)] bg-[var(--omni-surface)] py-5 backdrop-blur-xl min-[720px]:flex">
               <div className="mb-6 flex flex-col items-center gap-1.5">
@@ -410,8 +432,9 @@ export function App() {
             </aside>
 
             {/* Main Content */}
-            <main className="flex-1 overflow-y-auto p-3 pb-20 sm:p-5 min-[720px]:pb-6">
-              <div className="mx-auto mb-3.5 flex w-full max-w-[1120px] items-center justify-between gap-2 rounded-[var(--omni-card-radius)] border border-[var(--omni-border)] bg-[var(--omni-surface)] px-4 py-2.5 backdrop-blur-xl">
+            <main className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 min-[720px]:pb-6">
+              {/* 桌面版頂部狀態卡片（>= 720px） */}
+              <div className="mx-auto mb-3.5 hidden w-full max-w-[1120px] items-center justify-between gap-2 rounded-[var(--omni-card-radius)] border border-[var(--omni-border)] bg-[var(--omni-surface)] px-4 py-2.5 backdrop-blur-xl min-[720px]:flex">
                 <div className="flex items-center gap-2.5">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--omni-primary)] shadow-[0_0_10px_var(--omni-primary)]" />
                   <h1 className="text-sm font-bold tracking-wide">
@@ -419,7 +442,7 @@ export function App() {
                   </h1>
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-[var(--omni-text-muted)]">
-                  <span className="hidden rounded-full border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] px-2.5 py-0.5 font-mono sm:inline-block">
+                  <span className="rounded-full border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] px-2.5 py-0.5 font-mono">
                     yt-dlp {engineVersion}
                   </span>
                   <span className="rounded-full bg-[var(--omni-primary-container)] px-2.5 py-0.5 font-semibold text-[var(--omni-on-primary-container)]">
@@ -488,8 +511,8 @@ export function App() {
               )}
             </main>
 
-            {/* Mobile Bottom Navigation (< 720px) */}
-            <nav className="fixed right-0 bottom-0 left-0 z-30 flex items-center justify-around border-t border-[var(--omni-border)] bg-[var(--omni-surface)] py-1.5 backdrop-blur-md min-[720px]:hidden">
+            {/* 行動版固定底部導覽列（< 720px）：採彈性容器配置不遮擋內容，觸控熱區 >= 52px 並預留安全區 */}
+            <nav className="flex shrink-0 items-center justify-around gap-1 border-t border-[var(--omni-border)] bg-[var(--omni-surface)] px-2 pt-1.5 pb-[max(0.5rem,var(--omni-safe-bottom))] backdrop-blur-xl min-[720px]:hidden">
               {navItems.map((item) => {
                 const active = activeTab === item.id;
                 return (
@@ -497,14 +520,16 @@ export function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`relative flex flex-col items-center gap-0.5 rounded-xl px-4 py-1 text-[11px] font-semibold ${
-                      active ? 'text-[var(--omni-primary)]' : 'text-[var(--omni-text-muted)]'
+                    className={`relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)] shadow-xs'
+                        : 'text-[var(--omni-text-muted)] active:bg-black/5 dark:active:bg-white/10'
                     }`}
                   >
                     {item.icon}
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                     {item.badge && item.badge > 0 ? (
-                      <span className="absolute -top-0.5 right-2 rounded-full bg-[var(--omni-primary)] px-1.5 font-mono text-[10px] font-bold text-[var(--omni-on-primary)]">
+                      <span className="absolute top-1 right-2.5 rounded-full bg-[var(--omni-primary)] px-1.5 font-mono text-[10px] font-bold text-[var(--omni-on-primary)]">
                         {item.badge}
                       </span>
                     ) : null}
@@ -524,9 +549,9 @@ export function App() {
           </div>
         )}
 
-        {/* Floating Toast */}
+        {/* Floating Toast：行動版動態避開較高的底部導覽列與安全區 */}
         {toastMsg ? (
-          <div className="fixed right-4 bottom-20 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl min-[720px]:bottom-5 dark:bg-slate-100 dark:text-slate-900">
+          <div className="fixed right-4 bottom-[calc(4.75rem+var(--omni-safe-bottom))] z-50 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl min-[720px]:bottom-5 dark:bg-slate-100 dark:text-slate-900">
             {toastMsg}
           </div>
         ) : null}

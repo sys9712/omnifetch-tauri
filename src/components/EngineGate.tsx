@@ -12,7 +12,7 @@ export function EngineGate({ loading, error, onRetry }: EngineGateProps) {
   const t = useI18n();
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center p-4">
+    <div className="flex min-h-dvh w-full items-center justify-center p-4 pt-[max(1rem,var(--omni-safe-top))] pb-[max(1rem,var(--omni-safe-bottom))]">
       <OmniCard className="w-full max-w-[440px] p-6 text-center">
         <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--omni-primary-container)] text-[var(--omni-primary)]">
           {loading ? (

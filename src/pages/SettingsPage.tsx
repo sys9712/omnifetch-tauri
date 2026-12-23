@@ -59,6 +59,14 @@ const LOGIN_PRESETS = [
   { label: 'Bilibili', url: 'https://passport.bilibili.com/login' },
 ];
 
+const COOKIE_DOMAIN_PRESETS = [
+  { label: 'Threads (threads.com / .net)', value: 'threads.com' },
+  { label: 'Instagram', value: 'instagram.com' },
+  { label: 'YouTube', value: 'youtube.com' },
+  { label: 'X / Twitter', value: 'x.com' },
+  { label: 'Bilibili', value: 'bilibili.com' },
+];
+
 /**
  * 各平臺有效 Cookie 筆數分佈徽章列：
  * 協助使用者在同步瀏覽器或匯入 cookies.txt 後，直觀確認目標網站是否已有憑證。
@@ -104,11 +112,17 @@ export function SettingsPage({
   const [browserSyncError, setBrowserSyncError] = useState<string | null>(null);
   const [logPath, setLogPath] = useState('');
   const [logModalContent, setLogModalContent] = useState<string | null>(null);
+  const [pastePanelOpen, setPastePanelOpen] = useState(!isDesktop);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteDomain, setPasteDomain] = useState('threads.com');
+  const [importingPasted, setImportingPasted] = useState(false);
 
   useEffect(() => {
     void tauriApi.getDebugLogPath().then(setLogPath);
     if (isDesktop) {
       void tauriApi.detectBrowsers().then(setDetectedBrowsers).catch(() => {});
+    } else {
+      setPastePanelOpen(true);
     }
     void tauriApi.getCookieDomainStats().then(setCookieStats).catch(() => {});
   }, [isDesktop, settings.authCookieMode, settings.cookiesFilePath]);
@@ -177,6 +191,25 @@ export function SettingsPage({
       onToast(`${t.settingsCookiesFileApplied} (${stats.total})`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /** 將使用者貼上的 Netscape cookies.txt 或原始 Cookie Header 送交後端正規化並套用 */
+  const handleImportPastedCookies = async () => {
+    setImportingPasted(true);
+    try {
+      const res = await tauriApi.importCookiesText(pasteText, pasteDomain);
+      setCookieStats(res.stats);
+      setPasteText('');
+      await patch({
+        authCookieMode: 'cookiesFile',
+        cookiesFilePath: res.path,
+      });
+      onToast(`${t.settingsPasteCookiesApplied} (${res.stats.total})`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingPasted(false);
     }
   };
 
@@ -467,6 +500,13 @@ export function SettingsPage({
           </select>
         </ResponsiveField>
 
+        {/* Android 沙盒限制說明：解釋為何無瀏覽器直讀選項並引導使用 cookies.txt／貼上匯入 */}
+        {!isDesktop ? (
+          <div className="mx-4 mb-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] leading-relaxed text-sky-900 dark:text-sky-200">
+            {t.settingsAndroidCookieNotice}
+          </div>
+        ) : null}
+
         {/* Browser Sync Controls */}
         {isDesktop && settings.authCookieMode === 'browserSync' ? (
           <>
@@ -634,11 +674,11 @@ export function SettingsPage({
           </>
         ) : null}
 
-        {/* Manual cookies.txt picker & Downloads auto-scan */}
+        {/* Manual cookies.txt picker, paste import & Downloads auto-scan */}
         {settings.authCookieMode === 'cookiesFile' ? (
           <>
             <Divider />
-            <div className="space-y-2.5 px-4 py-3">
+            <div className="space-y-3 px-4 py-3">
               <div className="flex items-start gap-3">
                 <Cookie className="h-5 w-5 shrink-0 text-[var(--omni-text-muted)]" />
                 <div className="min-w-0 flex-1">
@@ -648,6 +688,7 @@ export function SettingsPage({
                   </div>
                 </div>
               </div>
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -665,6 +706,14 @@ export function SettingsPage({
                   <FolderSearch className="h-3.5 w-3.5" />
                   {t.settingsScanDownloadsCookies}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPastePanelOpen((prev) => !prev)}
+                  className="omni-control inline-flex items-center gap-1.5 border border-[var(--omni-border)] px-3 py-1.5 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5" />
+                  {pastePanelOpen ? t.settingsPasteCookiesHide : t.settingsPasteCookiesToggle}
+                </button>
                 {settings.cookiesFilePath ? (
                   <button
                     type="button"
@@ -678,11 +727,78 @@ export function SettingsPage({
                   </button>
                 ) : null}
               </div>
+
+              {/* 貼上 Cookie 文字直接匯入（支援 Netscape cookies.txt 或原始 Cookie: Header，避開 Android content:// 限制） */}
+              {pastePanelOpen ? (
+                <div className="space-y-2.5 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] p-3">
+                  <div className="text-xs font-semibold">{t.settingsPasteCookiesTitle}</div>
+                  <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
+                    {t.settingsPasteCookiesHint}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--omni-text-muted)]">
+                      {t.settingsPasteCookiesDomain}
+                    </span>
+                    <select
+                      aria-label={t.settingsPasteCookiesDomain}
+                      value={pasteDomain}
+                      onChange={(e) => setPasteDomain(e.target.value)}
+                      className="omni-control border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs"
+                    >
+                      {COOKIE_DOMAIN_PRESETS.map((item) => (
+                        <option key={item.value} value={item.value}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder={t.settingsPasteCookiesPlaceholder}
+                    className="omni-control w-full border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] p-2.5 font-mono text-[11px] leading-relaxed outline-none focus:border-[var(--omni-primary)]"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={importingPasted || !pasteText.trim()}
+                      onClick={() => void handleImportPastedCookies()}
+                      className="omni-primary-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {t.settingsPasteCookiesApply}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               {cookieStats && cookieStats.total > 0 ? (
                 <CookieStatsBar stats={cookieStats} />
               ) : null}
-              <p className="text-[11px] text-[var(--omni-text-muted)]">
-                {t.settingsCookieDropHint}
+
+              {/* 一鍵開啟系統瀏覽器登入指定平台（行動版與桌面版皆適用） */}
+              <div className="space-y-1.5 rounded-lg border border-[var(--omni-border)] bg-[var(--omni-surface-muted)] p-2.5">
+                <div className="text-[11px] font-medium text-[var(--omni-text-muted)]">
+                  {t.settingsOpenBrowserLogin}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {LOGIN_PRESETS.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => void tauriApi.openExternalUrl(p.url)}
+                      className="omni-control inline-flex items-center gap-1 border border-[var(--omni-border)] bg-[var(--omni-surface-solid)] px-2.5 py-1 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-[var(--omni-text-muted)]">
+                {isDesktop ? t.settingsCookieDropHint : t.settingsMobileCookieGuide}
               </p>
             </div>
           </>
