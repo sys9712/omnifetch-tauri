@@ -18,6 +18,8 @@ use crate::db::AppDatabase;
 use crate::debug_log::DebugLogService;
 use crate::engine::ytdlp_archive_path;
 use crate::error_mapper::{classify_error, AppErrorCode};
+#[cfg(mobile)]
+use crate::models::DownloadMode;
 use crate::models::{DownloadRequest, DownloadStatus, DownloadTask};
 use crate::threads_extractor::{extract_threads_media, is_threads_url};
 #[cfg(desktop)]
@@ -531,6 +533,23 @@ impl DownloadQueueManager {
     #[cfg(mobile)]
     async fn execute_mobile<R: Runtime>(&self, app: &AppHandle<R>, task: DownloadTask) {
         let task_id = task.id.clone();
+        let is_direct =
+            task.request.mode == DownloadMode::Video && is_direct_video_url(&task.request.url);
+        self.logger.log_diagnostic(
+            "QUEUE",
+            &format!(
+                "mobile start: taskId={task_id} mode={:?} isDirect={is_direct} outputDir={}",
+                task.request.mode, task.request.output_dir
+            ),
+        );
+
+        // Threads／IG／FB 已解析出的直連 MP4 網址直接以 reqwest 串流下載，
+        // 避免 Android 端因 yt-dlp 初始化異常或 plugin event 漏接而永遠卡在「解析串流」。
+        if is_direct {
+            self.execute_direct_http_download(app, task).await;
+            return;
+        }
+
         let _ = fs::create_dir_all(&task.request.output_dir);
         let archive = ytdlp_archive_path(&self.app_data_dir);
         let args = build_download_args(&task.request, None, Some(&archive));
@@ -542,10 +561,184 @@ impl DownloadQueueManager {
                 args,
             },
         );
-        if let Err(e) = res {
-            let msg = e.to_string();
-            self.finish_failed(app, &task_id, classify_error(&msg), msg);
+        match res {
+            Ok(()) => {
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("mobile start_download dispatched: taskId={task_id}"),
+                );
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("mobile start_download error: taskId={task_id} err={msg}"),
+                );
+                self.finish_failed(app, &task_id, classify_error(&msg), msg);
+            }
         }
+    }
+
+    /// 在行動端以 `reqwest` 串流直接下載 MP4 影片至目標資料夾。
+    ///
+    /// 用途說明：針對已由 `threads_extractor` 取得 CDN 直連網址的影片，直接由 Rust 核心串流寫檔，
+    /// 繞過 `youtubedl-android` 子行程與 WebView plugin listener，確保進度、錯誤與日誌都能即時回饋。
+    /// 設計思路：先寫入 `.part` 暫存檔，完成後再原子重新命名為 `.mp4`；下載迴圈內定期回報進度並檢查暫停／取消旗標。
+    /// 使用方式：由 `execute_mobile` 在偵測到 `DownloadMode::Video` 且 URL 為直連 `.mp4` 時呼叫。
+    #[cfg(mobile)]
+    async fn execute_direct_http_download<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        task: DownloadTask,
+    ) {
+        use std::time::Instant;
+        use tokio::io::AsyncWriteExt;
+
+        let task_id = task.id.clone();
+        let output_dir = PathBuf::from(&task.request.output_dir);
+        if let Err(e) = fs::create_dir_all(&output_dir) {
+            let msg = format!("無法建立下載資料夾 ({}): {e}", output_dir.display());
+            self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+            self.finish_failed(app, &task_id, classify_error(&msg), msg);
+            return;
+        }
+
+        let final_path = resolve_unique_mp4_path(&output_dir, &task.request.title, &task_id);
+        let part_path = PathBuf::from(format!("{}.part", final_path.display()));
+        self.append_log(
+            app,
+            &task_id,
+            &format!("[Direct] 開始串流下載 -> {}", final_path.display()),
+        );
+
+        let client = match reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("建立 HTTP 用戶端失敗: {e}");
+                self.finish_failed(app, &task_id, AppErrorCode::Network, msg);
+                return;
+            }
+        };
+
+        let mut resp = match client.get(&task.request.url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("直連下載連線失敗: {e}");
+                self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+                self.finish_failed(app, &task_id, classify_error(&msg), msg);
+                return;
+            }
+        };
+
+        if !resp.status().is_success() {
+            let msg = format!("HTTP Error {}", resp.status().as_u16());
+            self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+            self.finish_failed(app, &task_id, classify_error(&msg), msg);
+            return;
+        }
+
+        let total_bytes = resp.content_length();
+        let mut file = match tokio::fs::File::create(&part_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = format!("無法寫入檔案 ({}): {e}", part_path.display());
+                self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+                self.finish_failed(app, &task_id, classify_error(&msg), msg);
+                return;
+            }
+        };
+
+        let start = Instant::now();
+        let mut last_emit = Instant::now();
+        let mut downloaded: u64 = 0;
+
+        loop {
+            if self.is_paused_or_canceled(&task_id) {
+                let _ = file.shutdown().await;
+                let _ = fs::remove_file(&part_path);
+                if let Ok(mut g) = self.state.lock() {
+                    g.running_ids.remove(&task_id);
+                    g.pausing_ids.remove(&task_id);
+                    g.canceled_ids.remove(&task_id);
+                }
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("direct download stopped by user: taskId={task_id}"),
+                );
+                self.emit_tasks(app);
+                self.schedule_next(app);
+                return;
+            }
+
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = file.write_all(&chunk).await {
+                        let _ = fs::remove_file(&part_path);
+                        let msg = format!("寫入檔案失敗: {e}");
+                        self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+                        self.finish_failed(app, &task_id, classify_error(&msg), msg);
+                        return;
+                    }
+                    downloaded += chunk.len() as u64;
+
+                    if last_emit.elapsed().as_millis() >= 250 {
+                        last_emit = Instant::now();
+                        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+                        let speed_bps = downloaded as f64 / elapsed;
+                        let progress = total_bytes
+                            .filter(|&t| t > 0)
+                            .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 0.99))
+                            .unwrap_or(0.0);
+                        let speed_text = format!("{:.2} MiB/s", speed_bps / (1024.0 * 1024.0));
+                        let eta_text = total_bytes.and_then(|t| {
+                            if speed_bps > 1.0 && t > downloaded {
+                                Some(format!("{}s", ((t - downloaded) as f64 / speed_bps).ceil() as u64))
+                            } else {
+                                None
+                            }
+                        });
+                        self.update_task_fields(app, &task_id, |t| {
+                            t.status = DownloadStatus::Downloading;
+                            t.progress = progress;
+                            t.downloaded_bytes = Some(downloaded);
+                            t.total_bytes = total_bytes;
+                            t.speed_text = Some(speed_text.clone());
+                            t.eta_text = eta_text.clone();
+                        });
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = fs::remove_file(&part_path);
+                    let msg = format!("讀取下載串流中斷: {e}");
+                    self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+                    self.finish_failed(app, &task_id, classify_error(&msg), msg);
+                    return;
+                }
+            }
+        }
+
+        if let Err(e) = file.flush().await {
+            let _ = fs::remove_file(&part_path);
+            let msg = format!("檔案同步寫入失敗: {e}");
+            self.finish_failed(app, &task_id, AppErrorCode::Unknown, msg);
+            return;
+        }
+        drop(file);
+
+        if let Err(e) = fs::rename(&part_path, &final_path) {
+            let msg = format!("重新命名完成檔失敗: {e}");
+            self.append_log(app, &task_id, &format!("[Direct] ERROR: {msg}"));
+            self.finish_failed(app, &task_id, AppErrorCode::Unknown, msg);
+            return;
+        }
+
+        let final_str = final_path.to_string_lossy().into_owned();
+        self.append_log(app, &task_id, &format!("[Direct] 下載完成 ({downloaded} bytes)"));
+        self.finish_completed(app, &task_id, Some(final_str));
     }
 
     pub fn handle_mobile_progress_event<R: Runtime>(
@@ -590,9 +783,17 @@ impl DownloadQueueManager {
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("mobile event completed: taskId={task_id} hasPath={}", path.is_some()),
+                );
                 self.finish_completed(app, task_id, path);
             }
             "canceled" => {
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("mobile event canceled: taskId={task_id}"),
+                );
                 if let Ok(mut g) = self.state.lock() {
                     g.running_ids.remove(task_id);
                     g.pausing_ids.remove(task_id);
@@ -607,6 +808,10 @@ impl DownloadQueueManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Download failed")
                     .to_string();
+                self.logger.log_diagnostic(
+                    "QUEUE",
+                    &format!("mobile event failed: taskId={task_id} err={err}"),
+                );
                 self.finish_failed(app, task_id, classify_error(&err), err);
             }
             _ => {}
@@ -644,6 +849,10 @@ impl DownloadQueueManager {
             }
         }
 
+        self.logger.log_diagnostic(
+            "QUEUE",
+            &format!("task completed: taskId={task_id} title={title}"),
+        );
         if notify && !title.is_empty() {
             self.send_notification(app, "萬象流影", &format!("下載完成：{title}"));
         }
@@ -682,6 +891,11 @@ impl DownloadQueueManager {
         let mut title = String::new();
         let mut notify = false;
 
+        self.logger.log_diagnostic(
+            "QUEUE",
+            &format!("task failed: taskId={task_id} code={code:?} detail={detail}"),
+        );
+
         if let Ok(mut g) = self.state.lock() {
             g.running_ids.remove(task_id);
             g.pausing_ids.remove(task_id);
@@ -707,7 +921,6 @@ impl DownloadQueueManager {
         self.schedule_next(app);
     }
 
-    #[cfg(desktop)]
     fn is_paused_or_canceled(&self, task_id: &str) -> bool {
         self.state
             .lock()
@@ -799,5 +1012,75 @@ impl DownloadQueueManager {
     fn emit_tasks<R: Runtime>(&self, app: &AppHandle<R>) {
         let snapshot = self.list_tasks();
         let _ = app.emit("tasks-updated", snapshot);
+    }
+}
+
+/// 判斷網址是否為可直接以 HTTP 串流下載的 MP4 影片直連網址。
+///
+/// 用途說明：Threads / IG / FB 解析器常直接回傳帶有簽章 query 的 CDN `.mp4` 網址，
+/// 行動端可跳過 `yt-dlp` 直接下載。
+/// 設計思路：以 `url::Url` 解析路徑，確認為 http(s) 且路徑結尾為 `.mp4`（不分大小寫）。
+#[cfg(any(mobile, test))]
+fn is_direct_video_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    parsed.path().to_ascii_lowercase().ends_with(".mp4")
+}
+
+/// 將媒體標題清理為跨平台安全的檔案名稱主幹（限制長度並移除非法字元）。
+#[cfg(any(mobile, test))]
+fn sanitize_direct_filename(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        return "omnifetch_video".to_string();
+    }
+    trimmed.chars().take(80).collect::<String>().trim().to_string()
+}
+
+/// 產生不覆蓋既有檔案的 `.mp4` 目標路徑。
+#[cfg(mobile)]
+fn resolve_unique_mp4_path(output_dir: &std::path::Path, title: &str, task_id: &str) -> PathBuf {
+    let stem = sanitize_direct_filename(title);
+    let primary = output_dir.join(format!("{stem}.mp4"));
+    if !primary.exists() {
+        return primary;
+    }
+    let short_id: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    output_dir.join(format!("{stem}_{short_id}.mp4"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_direct_mp4_cdn_urls() {
+        assert!(is_direct_video_url(
+            "https://scontent-tpe1-1.cdninstagram.com/o1/v/t16/f2/m86/video.mp4?efg=abc&oh=123"
+        ));
+        assert!(is_direct_video_url("https://example.com/CLIP.MP4"));
+        assert!(!is_direct_video_url("https://www.threads.com/@m.cia_/post/DhdBFdChkcv"));
+        assert!(!is_direct_video_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!is_direct_video_url("not a url"));
+    }
+
+    #[test]
+    fn sanitizes_direct_filenames() {
+        assert_eq!(sanitize_direct_filename("最近覺得/很好:嗎?*"), "最近覺得_很好_嗎__");
+        assert_eq!(sanitize_direct_filename("   ...  "), "omnifetch_video");
     }
 }

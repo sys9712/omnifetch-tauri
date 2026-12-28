@@ -331,7 +331,8 @@ export const tauriApi = {
         void l1.unregister();
         void l2.unregister();
       };
-    } catch {
+    } catch (err) {
+      console.warn('[OmniFetch] Failed to register Android plugin listeners:', err);
       return () => {};
     }
   },
