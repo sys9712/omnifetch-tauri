@@ -1,4 +1,4 @@
-import { addPluginListener, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -318,22 +318,21 @@ export const tauriApi = {
     onSharedUrl: (url: string) => void
   ): Promise<UnlistenFn> => {
     if (!isTauriRuntime()) return () => {};
-    try {
-      const l1 = await addPluginListener('omnifetch-android', 'downloadProgress', onProgress);
-      const l2 = await addPluginListener<{ url?: string }>(
-        'omnifetch-android',
-        'sharedUrl',
-        (payload) => {
-          if (payload?.url) onSharedUrl(payload.url);
-        }
-      );
-      return () => {
-        void l1.unregister();
-        void l2.unregister();
-      };
-    } catch (err) {
-      console.warn('[OmniFetch] Failed to register Android plugin listeners:', err);
-      return () => {};
-    }
+    // 直接監聽由原生 OmniFetchAndroidPlugin 派發的 CustomEvent，
+    // 避開 Tauri v2 addPluginListener 因缺少 register_listener ACL 導致進度／完成事件遺失。
+    const handleProgress = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (detail) onProgress(detail);
+    };
+    const handleSharedUrl = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url) onSharedUrl(detail.url);
+    };
+    window.addEventListener('omnifetch-download-progress', handleProgress);
+    window.addEventListener('omnifetch-shared-url', handleSharedUrl);
+    return () => {
+      window.removeEventListener('omnifetch-download-progress', handleProgress);
+      window.removeEventListener('omnifetch-shared-url', handleSharedUrl);
+    };
   },
 };

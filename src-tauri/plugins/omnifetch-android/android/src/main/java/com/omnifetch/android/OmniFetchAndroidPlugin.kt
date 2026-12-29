@@ -70,13 +70,16 @@ class OmniFetchAndroidPlugin(private val activity: Activity) : Plugin(activity) 
 
         fun emitProgress(payload: JSObject) {
             activeInstance?.trigger("downloadProgress", payload)
+            activeInstance?.dispatchToWebView("omnifetch-download-progress", payload)
         }
 
         fun setPendingSharedUrl(url: String?) {
             val clean = url?.trim()
             if (clean.isNullOrEmpty()) return
             pendingSharedUrl = clean
-            activeInstance?.trigger("sharedUrl", JSObject().apply { put("url", clean) })
+            val payload = JSObject().apply { put("url", clean) }
+            activeInstance?.trigger("sharedUrl", payload)
+            activeInstance?.dispatchToWebView("omnifetch-shared-url", payload)
         }
     }
 
@@ -88,9 +91,35 @@ class OmniFetchAndroidPlugin(private val activity: Activity) : Plugin(activity) 
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var webViewRef: android.webkit.WebView? = null
+
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
+        webViewRef = webView
         activeInstance = this
+    }
+
+    /**
+     * 直接透過 WebView 的 `evaluateJavascript` 派發 `CustomEvent` 至前端。
+     * 設計思路：Tauri v2 外掛的 `addPluginListener` 依賴 `register_listener` ACL 權限，
+     * 在純行動端外掛上容易被靜默阻擋導致進度與完成事件完全遺失（佇列卡在 0%）。
+     */
+    private fun dispatchToWebView(eventName: String, payload: JSObject) {
+        val targetWebView = webViewRef ?: return
+        val safeJson = payload.toString()
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        activity.runOnUiThread {
+            try {
+                targetWebView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('$eventName', { detail: $safeJson }));",
+                    null
+                )
+            } catch (e: Throwable) {
+                Log.w("OmniFetchPlugin", "dispatchToWebView failed for $eventName", e)
+            }
+        }
     }
 
     @Command
