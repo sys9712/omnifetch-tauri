@@ -1017,9 +1017,9 @@ impl DownloadQueueManager {
 
 /// 判斷網址是否為可直接以 HTTP 串流下載的 MP4 影片直連網址。
 ///
-/// 用途說明：Threads / IG / FB 解析器常直接回傳帶有簽章 query 的 CDN `.mp4` 網址，
-/// 行動端可跳過 `yt-dlp` 直接下載。
-/// 設計思路：以 `url::Url` 解析路徑，確認為 http(s) 且路徑結尾為 `.mp4`（不分大小寫）。
+/// 用途說明：Threads / IG / FB 解析器常直接回傳帶有簽章 query 的 CDN 影片網址（且不一定以 `.mp4` 結尾，
+/// 例如 `scontent-*.cdninstagram.com/o1/v/t16/f2/m69/...`），行動端可跳過 `yt-dlp` 直接串流下載。
+/// 設計思路：以 `url::Url` 解析，符合「路徑結尾 `.mp4`」或「屬於 Meta 媒體 CDN（排除 `static.` 與 `rsrc.php`）」皆視為直連影片。
 #[cfg(any(mobile, test))]
 fn is_direct_video_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw.trim()) else {
@@ -1028,7 +1028,18 @@ fn is_direct_video_url(raw: &str) -> bool {
     if !matches!(parsed.scheme(), "http" | "https") {
         return false;
     }
-    parsed.path().to_ascii_lowercase().ends_with(".mp4")
+    let path_lower = parsed.path().to_ascii_lowercase();
+    if path_lower.ends_with(".mp4") {
+        return true;
+    }
+    let host_lower = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let is_meta_media_cdn = (host_lower.ends_with(".cdninstagram.com")
+        || host_lower == "cdninstagram.com"
+        || host_lower.ends_with(".fbcdn.net")
+        || host_lower == "fbcdn.net")
+        && !host_lower.starts_with("static.")
+        && !path_lower.contains("rsrc.php");
+    is_meta_media_cdn && (path_lower.starts_with("/o1/v/") || path_lower.starts_with("/v/"))
 }
 
 /// 將媒體標題清理為跨平台安全的檔案名稱主幹（限制長度並移除非法字元）。
@@ -1072,7 +1083,14 @@ mod tests {
         assert!(is_direct_video_url(
             "https://scontent-tpe1-1.cdninstagram.com/o1/v/t16/f2/m86/video.mp4?efg=abc&oh=123"
         ));
+        assert!(is_direct_video_url(
+            "https://scontent-ord5-2.cdninstagram.com/o1/v/t16/f2/m69/AQO1evMNRDJSpJKOtmlTY8UGt4PSjWo?_nc_cat=109&oh=00"
+        ));
+        assert!(is_direct_video_url(
+            "https://video.fbcdn.net/v/t42.1790-2/123456_n?efg=abc"
+        ));
         assert!(is_direct_video_url("https://example.com/CLIP.MP4"));
+        assert!(!is_direct_video_url("https://static.cdninstagram.com/rsrc.php/v4/yJ/r/md7W7moy76X.js"));
         assert!(!is_direct_video_url("https://www.threads.com/@m.cia_/post/DhdBFdChkcv"));
         assert!(!is_direct_video_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
         assert!(!is_direct_video_url("not a url"));

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1222,14 +1222,72 @@ fn convert_raw_cookie_header_to_netscape(raw: &str, domain: &str) -> Result<Stri
     Ok(out)
 }
 
-/// 解析使用者貼上的 Cookie 文字（自動辨識 Netscape `cookies.txt` 或原始 `Cookie:` Header）並寫入專屬檔案。
+/// 擷取單列 Netscape Cookie 的去重鍵值 `(domain, path, name)`；若為註解或無效列則回傳 `None`。
+fn netscape_cookie_dedup_key(line: &str) -> Option<(String, String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = if let Some(rest) = trimmed.strip_prefix("#HttpOnly_") {
+        rest
+    } else if trimmed.starts_with('#') {
+        return None;
+    } else {
+        trimmed
+    };
+    let parts: Vec<&str> = clean.split('\t').collect();
+    if parts.len() < 7 {
+        return None;
+    }
+    let domain = parts[0].trim().to_ascii_lowercase();
+    let path = parts[2].trim().to_string();
+    let name = parts[5].trim().to_string();
+    if domain.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((domain, path, name))
+}
+
+/// 合併既有與新匯入的 Netscape Cookie 文字（依 `domain + path + name` 去重並以新值覆蓋同名項目）。
 ///
-/// 用途說明：提供 Android（受沙盒限制無法直讀瀏覽器 SQLite）及桌面使用者最穩定的 Cookie 匯入方式。
+/// 用途說明：使用者依序貼上 A 網站與 B 網站的 Cookie 時，保留兩者而不互相覆蓋清空。
+/// 設計思路：以 `Vec<(key, line)>` 與 `HashMap<key, idx>` 維持原本順序並達成 O(1) 同鍵更新。
+fn merge_netscape_cookies(existing: &str, incoming: &str) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    let mut index_by_key: HashMap<(String, String, String), usize> = HashMap::new();
+
+    for src in [existing, incoming] {
+        for raw_line in src.lines() {
+            let trimmed = raw_line.trim();
+            let Some(key) = netscape_cookie_dedup_key(trimmed) else {
+                continue;
+            };
+            if let Some(&idx) = index_by_key.get(&key) {
+                entries[idx] = trimmed.to_string();
+            } else {
+                index_by_key.insert(key, entries.len());
+                entries.push(trimmed.to_string());
+            }
+        }
+    }
+
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for line in entries {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// 解析使用者貼上的 Cookie 文字（自動辨識 Netscape `cookies.txt` 或原始 `Cookie:` Header）並合併寫入專屬檔案。
+///
+/// 用途說明：提供 Android（受沙盒限制無法直讀瀏覽器 SQLite）及桌面使用者最穩定的多站 Cookie 匯入方式。
 ///
 /// 設計思路：
 /// 1. 優先透過 `analyze_netscape_cookies` 偵測是否為標準 Netscape 格式；若有效筆數 > 0 則保留原紀錄並補齊標頭。
 /// 2. 否則以原始 `Cookie:` Header 解析，依 `default_domain` 轉換為標準 Netscape 列（Threads 自動補寫 `.threads.com` 與 `.threads.net`）。
-/// 3. 寫入 `<app_data_dir>/auth/imported_cookies.txt` 並設定 Unix 權限 `0600`，避免明文憑證遭其他程式讀取。
+/// 3. 讀取既有 `<app_data_dir>/auth/imported_cookies.txt` 並以 `merge_netscape_cookies` 依 `(domain, path, name)` 合併，避免後貼的網站清掉先貼的網站。
+/// 4. 寫入後設定 Unix 權限 `0600`，避免明文憑證遭其他程式讀取。
 ///
 /// 使用方式：傳入貼上文字、預設目標網域與 `app_data_dir`，成功時回傳 `(檔案路徑, 各平台統計)`。
 pub fn normalize_and_import_cookies_text(
@@ -1255,17 +1313,20 @@ pub fn normalize_and_import_cookies_text(
         convert_raw_cookie_header_to_netscape(trimmed, &domain)?
     };
 
-    let stats = analyze_netscape_cookies(&normalized);
-    if stats.total == 0 {
+    if analyze_netscape_cookies(&normalized).total == 0 {
         return Err("未解析出任何有效的 Cookie 紀錄。".into());
     }
 
-    // 步驟 3：寫入受保護的 App 專屬認證檔案
+    // 步驟 3：合併既有 imported_cookies.txt 後寫回受保護的 App 專屬認證檔案
     let out_path = imported_cookies_path(app_data_dir);
+    let existing = fs::read_to_string(&out_path).unwrap_or_default();
+    let merged = merge_netscape_cookies(&existing, &normalized);
+    let stats = analyze_netscape_cookies(&merged);
+
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&out_path, normalized).map_err(|e| e.to_string())?;
+    fs::write(&out_path, merged).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1558,6 +1619,45 @@ mod tests {
         assert_eq!(stats.youtube, 1);
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.starts_with("# Netscape HTTP Cookie File\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merges_multiple_cookie_imports_and_updates_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "omnifetch_import_merge_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        // 第一次貼上 Threads Cookie（A）
+        let (_, stats_a) =
+            normalize_and_import_cookies_text("sessionid=t1; csrftoken=c1", "threads.com", &root)
+                .unwrap();
+        assert_eq!(stats_a.threads, 4);
+
+        // 第二次貼上 Instagram Cookie（B）應保留 A 並新增 B
+        let (path, stats_ab) =
+            normalize_and_import_cookies_text("sessionid=ig1", "instagram.com", &root).unwrap();
+        assert_eq!(stats_ab.threads, 4);
+        assert_eq!(stats_ab.instagram, 1);
+        assert_eq!(stats_ab.total, 5);
+
+        // 第三次更新 Threads 同名 Cookie 應覆蓋舊值而不產生重複列
+        let (_, stats_upd) =
+            normalize_and_import_cookies_text("sessionid=t2", "threads.com", &root).unwrap();
+        assert_eq!(stats_upd.threads, 4);
+        assert_eq!(stats_upd.instagram, 1);
+        assert_eq!(stats_upd.total, 5);
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(".threads.com\tTRUE\t/\tTRUE\t0\tsessionid\tt2"));
+        assert!(!saved.contains("sessionid\tt1"));
+        assert!(saved.contains(".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tig1"));
+
         let _ = fs::remove_dir_all(&root);
     }
 
