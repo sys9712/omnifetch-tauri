@@ -616,9 +616,18 @@ pub fn clear_debug_logs(ctx: State<'_, AppContext>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_local_path<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
-    app.opener()
-        .open_path(path, None::<String>)
-        .map_err(|e| e.to_string())
+    #[cfg(mobile)]
+    {
+        app.omnifetch_android()
+            .open_local_path(tauri_plugin_omnifetch_android::models::OpenLocalPathArgs { path })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(desktop)]
+    {
+        app.opener()
+            .open_path(path, None::<String>)
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]

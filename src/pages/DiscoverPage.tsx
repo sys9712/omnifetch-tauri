@@ -84,8 +84,13 @@ export function DiscoverPage({
 
   const [analyzing, setAnalyzing] = useState(false);
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null);
+  const [thumbFailed, setThumbFailed] = useState(false);
   const [errorCode, setErrorCode] = useState<AppErrorCode | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [mediaInfo?.thumbnailUrl]);
 
   const [mode, setMode] = useState<DownloadMode>(settings.preferredDownloadMode);
   const [h264Only, setH264Only] = useState<boolean>(settings.preferredH264Only);
@@ -550,13 +555,19 @@ export function DiscoverPage({
           {/* Left Column: Preview & Quick Presets */}
           <div className="space-y-4 min-[900px]:col-span-5">
             <OmniCard className="overflow-hidden">
-              {mediaInfo.thumbnailUrl ? (
+              {mediaInfo.thumbnailUrl && !thumbFailed ? (
                 <img
                   src={mediaInfo.thumbnailUrl}
                   alt={mediaInfo.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setThumbFailed(true)}
                   className="aspect-video w-full object-cover"
                 />
-              ) : null}
+              ) : (
+                <div className="flex aspect-video w-full items-center justify-center bg-[var(--omni-surface-muted)] text-[var(--omni-text-muted)]">
+                  {mode === 'audio' ? <Music className="h-10 w-10 opacity-45" /> : <Film className="h-10 w-10 opacity-45" />}
+                </div>
+              )}
               <div className="space-y-2.5 p-4">
                 <h2 className="text-base font-bold leading-snug">{mediaInfo.title}</h2>
                 <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--omni-text-muted)]">

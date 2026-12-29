@@ -12,6 +12,7 @@ Default permissions for the OmniFetch Android engine plugin
 - `allow-update-engine`
 - `allow-show-status-notification`
 - `allow-consume-shared-url`
+- `allow-open-local-path`
 
 ## Permission Table
 
@@ -148,6 +149,32 @@ Enables the initialize command without any pre-configured scope.
 <td>
 
 Denies the initialize command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`omnifetch-android:allow-open-local-path`
+
+</td>
+<td>
+
+Enables the open_local_path command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`omnifetch-android:deny-open-local-path`
+
+</td>
+<td>
+
+Denies the open_local_path command without any pre-configured scope.
 
 </td>
 </tr>

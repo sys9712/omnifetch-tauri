@@ -59,6 +59,14 @@ export function HistoryPage({ tasks, onReanalyze, onToast }: HistoryPageProps) {
     onToast?.(t.historyCopiedUrl);
   };
 
+  const handleOpenPath = async (path: string) => {
+    try {
+      await tauriApi.openLocalPath(path);
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-[1120px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -128,13 +136,11 @@ export function HistoryPage({ tasks, onReanalyze, onToast }: HistoryPageProps) {
               className="flex flex-wrap items-center justify-between gap-3 p-3.5"
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)]">
-                  {item.request.mode === 'audio' ? (
-                    <Music className="h-5 w-5" />
-                  ) : (
-                    <Film className="h-5 w-5" />
-                  )}
-                </div>
+                <HistoryThumbnail
+                  src={item.request.thumbnailUrl}
+                  alt={item.request.title}
+                  mode={item.request.mode}
+                />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-bold">{item.request.title}</div>
                   <div className="truncate font-mono text-xs text-[var(--omni-text-muted)]">
@@ -167,7 +173,7 @@ export function HistoryPage({ tasks, onReanalyze, onToast }: HistoryPageProps) {
                   <>
                     <button
                       type="button"
-                      onClick={() => void tauriApi.openLocalPath(item.outputPath!)}
+                      onClick={() => void handleOpenPath(item.outputPath!)}
                       className="omni-tonal-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
                     >
                       <Play className="h-3.5 w-3.5 fill-current" />
@@ -175,9 +181,7 @@ export function HistoryPage({ tasks, onReanalyze, onToast }: HistoryPageProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        void tauriApi.openLocalPath(parentDirectoryOf(item.outputPath!))
-                      }
+                      onClick={() => void handleOpenPath(parentDirectoryOf(item.outputPath!))}
                       className="omni-control inline-flex items-center gap-1.5 border border-[var(--omni-border)] px-2.5 py-1.5 text-xs font-semibold"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
@@ -190,6 +194,40 @@ export function HistoryPage({ tasks, onReanalyze, onToast }: HistoryPageProps) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 歷史紀錄縮圖元件：優先載入原始縮圖（關閉 Referer 避免社群 CDN 擋圖），
+ * 若無縮圖或載入失敗則自動退回影片／音訊圖示佔位。
+ */
+function HistoryThumbnail({
+  src,
+  alt,
+  mode,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  mode: DownloadMode;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="h-12 w-20 shrink-0 rounded-xl object-cover bg-[var(--omni-surface-muted)]"
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded-xl bg-[var(--omni-primary-container)] text-[var(--omni-on-primary-container)]">
+      {mode === 'audio' ? <Music className="h-5 w-5" /> : <Film className="h-5 w-5" />}
     </div>
   );
 }

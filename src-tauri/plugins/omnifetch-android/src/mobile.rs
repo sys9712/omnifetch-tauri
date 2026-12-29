@@ -72,4 +72,11 @@ impl<R: Runtime> OmnifetchAndroid<R> {
         let resp: SharedUrlResp = self.0.run_mobile_plugin("consumeSharedUrl", ())?;
         Ok(resp.url)
     }
+
+    pub fn open_local_path(&self, args: OpenLocalPathArgs) -> Result<()> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("openLocalPath", args)
+            .map(|_| ())
+            .map_err(Into::into)
+    }
 }

@@ -11,4 +11,5 @@ permissions = [
   "allow-update-engine",
   "allow-show-status-notification",
   "allow-consume-shared-url",
+  "allow-open-local-path",
 ]

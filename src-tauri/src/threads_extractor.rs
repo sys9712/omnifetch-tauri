@@ -431,7 +431,9 @@ pub fn parse_html(
 
     let mut video_urls = extract_video_tag_urls(html);
     let og_title = extract_meta_content(html, "og:title");
-    let og_image = extract_meta_content(html, "og:image");
+    let og_image = extract_meta_content(html, "og:image")
+        .or_else(|| extract_video_poster_url(html))
+        .or_else(|| extract_content_img_fallback(html));
     let og_video = extract_meta_content(html, "og:video:secure_url")
         .or_else(|| extract_meta_content(html, "og:video"));
 
@@ -801,6 +803,40 @@ fn extract_video_tag_urls(html: &str) -> Vec<String> {
         }
     }
     urls
+}
+
+/// 從 `<video poster="...">` 屬性擷取封面圖網址（排除 `rsrc.php` 佔位圖）。
+fn extract_video_poster_url(html: &str) -> Option<String> {
+    let re = Regex::new(r#"(?i)<video[^>]+poster=["'](https?://[^"']+)["']"#).ok()?;
+    for cap in re.captures_iter(html) {
+        if let Some(m) = cap.get(1) {
+            let unescaped = unescape_html(m.as_str());
+            if !unescaped.contains("rsrc.php") {
+                return Some(unescaped);
+            }
+        }
+    }
+    None
+}
+
+/// 當 `/embed` 頁面缺少 `og:image` 與 `poster` 時，嘗試從非頭像的 `cdninstagram.com` / `fbcdn.net` `<img>` 擷取內容預覽圖。
+fn extract_content_img_fallback(html: &str) -> Option<String> {
+    let re = Regex::new(r#"(?i)<img[^>]+src=["'](https?://[^"']*(?:cdninstagram\.com|fbcdn\.net)[^"']*)["'][^>]*>"#).ok()?;
+    for cap in re.captures_iter(html) {
+        let full_tag = cap.get(0).map(|m| m.as_str()).unwrap_or("");
+        let src = cap.get(1).map(|m| unescape_html(m.as_str())).unwrap_or_default();
+        if src.is_empty()
+            || src.contains("rsrc.php")
+            || src.contains("s150x150")
+            || src.contains("profile_pic")
+            || full_tag.contains("width=\"36\"")
+            || full_tag.contains("height=\"36\"")
+        {
+            continue;
+        }
+        return Some(src);
+    }
+    None
 }
 
 fn extract_escaped_mp4_urls(html: &str) -> Vec<String> {

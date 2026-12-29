@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "update_engine",
     "show_status_notification",
     "consume_shared_url",
+    "open_local_path",
 ];
 
 fn main() {

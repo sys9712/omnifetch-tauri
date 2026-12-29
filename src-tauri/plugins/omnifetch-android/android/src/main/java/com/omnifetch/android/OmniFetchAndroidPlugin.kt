@@ -1,12 +1,17 @@
 package com.omnifetch.android
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
+import java.io.File
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -46,6 +51,11 @@ class CancelDownloadArgs {
 class ShowNotificationArgs {
     var title: String = "萬象流影"
     var body: String = ""
+}
+
+@InvokeArg
+class OpenLocalPathArgs {
+    var path: String = ""
 }
 
 @TauriPlugin
@@ -229,6 +239,67 @@ class OmniFetchAndroidPlugin(private val activity: Activity) : Plugin(activity) 
             Log.w("OmniFetchPlugin", "showStatusNotification failed", e)
         }
         invoke.resolve(JSObject().apply { put("ok", true) })
+    }
+
+    @Command
+    fun openLocalPath(invoke: Invoke) {
+        val args = invoke.parseArgs(OpenLocalPathArgs::class.java)
+        val rawPath = args.path.trim()
+        if (rawPath.isEmpty()) {
+            invoke.reject("路徑為空")
+            return
+        }
+        val target = File(rawPath)
+        try {
+            if (target.isDirectory) {
+                val dlIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(dlIntent)
+                invoke.resolve(JSObject().apply { put("ok", true) })
+                return
+            }
+
+            if (!target.exists()) {
+                invoke.reject("找不到檔案：$rawPath")
+                return
+            }
+
+            val ext = target.extension.lowercase()
+            val guessedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: when (ext) {
+                    "mp4", "mkv", "webm", "mov" -> "video/*"
+                    "mp3", "m4a", "flac", "opus", "wav" -> "audio/*"
+                    else -> "*/*"
+                }
+
+            MediaScannerConnection.scanFile(
+                activity.applicationContext,
+                arrayOf(target.absolutePath),
+                arrayOf(guessedMime)
+            ) { _, uri ->
+                if (uri == null) {
+                    invoke.reject("無法建立媒體開啟連結（$rawPath）")
+                    return@scanFile
+                }
+                activity.runOnUiThread {
+                    try {
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, guessedMime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(viewIntent)
+                        invoke.resolve(JSObject().apply { put("ok", true) })
+                    } catch (e: Throwable) {
+                        Log.e("OmniFetchPlugin", "openLocalPath launch failed", e)
+                        invoke.reject("無法開啟檔案：${e.message ?: e.toString()}")
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Log.e("OmniFetchPlugin", "openLocalPath failed", e)
+            invoke.reject("無法開啟：${e.message ?: e.toString()}")
+        }
     }
 
     private fun ensureInitialized() {

@@ -49,3 +49,9 @@ pub struct ShowNotificationArgs {
     pub title: String,
     pub body: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenLocalPathArgs {
+    pub path: String,
+}

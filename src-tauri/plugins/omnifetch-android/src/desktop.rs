@@ -47,4 +47,8 @@ impl<R: Runtime> OmnifetchAndroid<R> {
     pub fn consume_shared_url(&self) -> Result<Option<String>> {
         Ok(None)
     }
+
+    pub fn open_local_path(&self, _args: OpenLocalPathArgs) -> Result<()> {
+        Err(crate::Error::UnsupportedPlatform)
+    }
 }
